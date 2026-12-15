@@ -1,0 +1,30 @@
+package app.bookscanner
+
+/**
+ * 导出前的完整性检查（纯逻辑，便于单元测试）。
+ * 调用方读取每页文件的状态后交给 [problems]，得到有问题的页及原因，再决定是否跳过。
+ */
+object ExportCheck {
+
+    /** 一页文件的状态：是否存在、字节数、解码出的宽高（读不出为 0）。 */
+    data class PageInfo(val exists: Boolean, val bytes: Long, val width: Int, val height: Int)
+
+    data class Problem(val index: Int, val reason: String)
+
+    fun problems(pages: List<PageInfo>): List<Problem> =
+        pages.mapIndexedNotNull { i, p ->
+            when {
+                !p.exists -> Problem(i, "文件丢失")
+                p.bytes <= 0 -> Problem(i, "文件为空")
+                p.width <= 0 || p.height <= 0 -> Problem(i, "图片无法读取")
+                else -> null
+            }
+        }
+
+    /** 给用户看的说明，例如"第 3 页（文件丢失）、第 7 页（图片无法读取）"。最多列出 limit 项。 */
+    fun describe(problems: List<Problem>, limit: Int = 8): String {
+        val shown = problems.take(limit).joinToString("、") { "第 ${it.index + 1} 页（${it.reason}）" }
+        val more = problems.size - limit
+        return if (more > 0) "$shown 等 ${problems.size} 页" else shown
+    }
+}

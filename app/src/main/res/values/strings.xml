@@ -8,7 +8,7 @@
     <string name="start_auto">开始自动</string>
     <string name="pause_auto">暂停</string>
     <string name="shoot">拍一张</string>
-    <string name="export">导出</string>
+    <string name="export">完成</string>
     <string name="sensitivity">翻页灵敏度</string>
     <string name="stable_time">稳定等待时间</string>
     <string name="rotation">输出旋转</string>
@@ -19,4 +19,5 @@
     <string name="mode_single">单页</string>
     <string name="mode_double">双页</string>
     <string name="reset_split">复位</string>
+    <string name="more">更多</string>
 </resources>
