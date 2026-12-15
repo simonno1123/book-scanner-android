@@ -11,15 +11,31 @@ android {
         applicationId = "app.bookscanner"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // CI 上用 GitHub 的运行序号作为版本号，保证每次发布都能覆盖安装
+        val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInt()
+        versionCode = 100 + build
+        versionName = "1.1.$build"
+    }
+
+    // 固定签名：CI 从仓库 Secret 解出 keystore 并通过环境变量传入。
+    // 没有配置时退回 debug 签名（每次 CI 的 debug 签名不同，升级需先卸载）。
+    val keystorePath = System.getenv("SIGNING_KEYSTORE_PATH")
+    val hasFixedKey = !keystorePath.isNullOrBlank() && file(keystorePath).exists()
+    signingConfigs {
+        if (hasFixedKey) {
+            create("fixed") {
+                storeFile = file(keystorePath!!)
+                storePassword = System.getenv("SIGNING_STORE_PASSWORD")
+                keyAlias = System.getenv("SIGNING_KEY_ALIAS") ?: "bookscanner"
+                keyPassword = System.getenv("SIGNING_KEY_PASSWORD") ?: System.getenv("SIGNING_STORE_PASSWORD")
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            // 便于直接安装：release 也用 debug 签名。正式上架请换成自己的签名。
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (hasFixedKey) "fixed" else "debug")
         }
     }
 

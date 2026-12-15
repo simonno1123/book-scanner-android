@@ -1,0 +1,37 @@
+package app.bookscanner.processing
+
+import android.graphics.Bitmap
+
+/**
+ * 页面处理接口 —— App 与后端（图像处理 / 云端服务）之间的接入点。
+ *
+ * 调用时机：每拍一张照片，App 先把照片旋转成正向，然后在后台线程调用 [process]，
+ * 把返回的每一张图依次保存为一页。界面代码只依赖这个接口，不关心具体实现。
+ *
+ * 约定：
+ *  - 在后台线程调用，可以做耗时操作（裁边、矫正、OCR、上传等），但不要操作界面。
+ *  - [photo] 由调用方负责回收；返回的位图由调用方保存后回收。
+ *    实现方如需保留原图，请自行 copy；返回的列表里可以直接包含 [photo] 本身。
+ *  - 返回空列表表示"这张不保存"（例如判定为空白页或误拍）。
+ *  - 抛出异常时，App 会提示"拍摄失败"，不会保存任何页面。
+ *
+ * 替换实现：修改 [PageProcessors.create]，返回新的实现即可。
+ */
+interface PageProcessor {
+    fun process(photo: Bitmap, options: ProcessOptions): List<Bitmap>
+}
+
+/** 用户在"设置"里选的、与处理相关的选项。 */
+data class ProcessOptions(
+    /** 一张照片拍的是左右两页，需要拆分。 */
+    val splitSpread: Boolean,
+    /** 拆分时右页在先（竖排古籍）。 */
+    val rightFirst: Boolean,
+    /** 保存时长边上限（像素），0 表示不缩放。 */
+    val maxEdge: Int
+)
+
+object PageProcessors {
+    /** App 使用的处理器。后端实现接入后在这里替换。 */
+    fun create(): PageProcessor = DefaultPageProcessor()
+}

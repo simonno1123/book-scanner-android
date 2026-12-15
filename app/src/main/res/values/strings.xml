@@ -3,7 +3,7 @@
     <string name="app_name">翻页扫书</string>
     <string name="torch">补光</string>
     <string name="settings">设置</string>
-    <string name="clear">新书</string>
+    <string name="clear">书架</string>
     <string name="undo">撤销</string>
     <string name="start_auto">开始自动</string>
     <string name="pause_auto">暂停</string>
