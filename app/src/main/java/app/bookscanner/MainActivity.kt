@@ -9,6 +9,7 @@ import android.graphics.Matrix
 import android.text.InputType
 import android.media.MediaActionSound
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -17,6 +18,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.PopupMenu
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -77,6 +79,8 @@ class MainActivity : AppCompatActivity() {
     private var imageCapture: ImageCapture? = null
     private var torchOn = false
     private var exporting = false
+    private var exportSnapshot: List<File> = emptyList()
+    private var lowSpaceWarned = false
     private val capturing = AtomicBoolean(false)
 
     /** 下一张照片的特殊用途：重拍某页或插到某页之前。null 表示正常追加。 */
@@ -149,9 +153,8 @@ class MainActivity : AppCompatActivity() {
             toast("已取消")
         }
         binding.btnExport.setOnClickListener { chooseExport() }
-        binding.btnSettings.setOnClickListener { showSettings() }
-        binding.btnClear.setOnClickListener { showBookshelf() }
-        binding.btnTorch.setOnClickListener { toggleTorch() }
+        binding.btnMore.setOnClickListener { showMoreMenu() }
+        binding.pageCount.setOnClickListener { showBookshelf() }
         binding.btnMode.setOnClickListener { toggleSpreadMode() }
         binding.btnResetSplit.setOnClickListener { resetSplit() }
         binding.splitOverlay.onSplitChanged = { s ->
@@ -256,7 +259,7 @@ class MainActivity : AppCompatActivity() {
         }
         torchOn = !torchOn
         cam.cameraControl.enableTorch(torchOn)
-        binding.btnTorch.text = if (torchOn) "关补光" else getString(R.string.torch)
+        toast(if (torchOn) "已打开补光" else "已关闭补光")
     }
 
     // ---------------------------------------------------------------- 自动扫描
@@ -269,6 +272,7 @@ class MainActivity : AppCompatActivity() {
                 toast("相机还没准备好")
                 return
             }
+            if (!checkStorage(starting = true)) return
             // 空书：一稳定就先拍当前页；已有页面：等翻页后再拍
             detector.start(captureCurrent = store.pages().isEmpty())
             binding.btnAuto.text = getString(R.string.pause_auto)
@@ -298,6 +302,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun capture() {
         val ic = imageCapture ?: return
+        if (!checkStorage(starting = false)) return
         if (!capturing.compareAndSet(false, true)) return
 
         // 每次拍照前同步一下当前屏幕方向
@@ -386,6 +391,50 @@ class MainActivity : AppCompatActivity() {
         val out = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
         if (out !== src) src.recycle()
         return out
+    }
+
+    // ---------------------------------------------------------------- 存储空间
+
+    /** 空间不够时阻止拍摄并提示；偏少时提醒一次。返回是否允许继续。 */
+    private fun checkStorage(starting: Boolean): Boolean {
+        val free = filesDir.usableSpace
+        val maxEdge = settings.maxEdge
+        val spread = settings.splitSpread
+        when (StorageGuard.level(free, maxEdge, spread)) {
+            StorageGuard.Level.FULL -> {
+                if (detector.isRunning) setAuto(false)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("手机存储空间不足")
+                    .setMessage("剩余空间已不够继续保存页面。请先点「完成」导出，再在「更多 → 书架」中删除已导出的书，或清理手机空间。")
+                    .setPositiveButton("知道了", null)
+                    .show()
+                return false
+            }
+            StorageGuard.Level.LOW -> if (starting || !lowSpaceWarned) {
+                lowSpaceWarned = true
+                toast("存储空间偏少，大约还能拍 ${StorageGuard.shotsLeft(free, maxEdge, spread)} 张，请尽快导出")
+            }
+            StorageGuard.Level.OK -> lowSpaceWarned = false
+        }
+        return true
+    }
+
+    // ---------------------------------------------------------------- 更多菜单
+
+    private fun showMoreMenu() {
+        val menu = PopupMenu(this, binding.btnMore)
+        menu.menu.add(0, 1, 0, if (torchOn) "关闭补光" else "打开补光")
+        menu.menu.add(0, 2, 1, "书架")
+        menu.menu.add(0, 3, 2, "扫描设置")
+        menu.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> toggleTorch()
+                2 -> showBookshelf()
+                3 -> showSettings()
+            }
+            true
+        }
+        menu.show()
     }
 
     // ---------------------------------------------------------------- 页面管理
@@ -615,12 +664,45 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- 导出
 
+    /** 点「完成」：先检查页面完整性，有问题先告知用户，再选择导出格式。 */
     private fun chooseExport() {
-        if (store.pages().isEmpty()) return toast("还没有页面可导出")
         if (exporting) return toast("正在导出，请稍候")
+        val pages = store.pages()
+        if (pages.isEmpty()) return toast("还没有页面可导出")
+        if (detector.isRunning) setAuto(false)
+        lifecycleScope.launch {
+            val problems = withContext(Dispatchers.IO) { ExportCheck.problems(pages.map { pageInfo(it) }) }
+            if (problems.isEmpty()) {
+                pickFormat(pages, skipped = 0)
+                return@launch
+            }
+            val bad = problems.map { it.index }.toSet()
+            val rest = pages.filterIndexed { i, _ -> i !in bad }
+            val builder = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("有 ${problems.size} 页无法导出")
+                .setMessage(ExportCheck.describe(problems) + "。\n\n可以先取消，重拍或删除这些页；也可以跳过它们导出其余 ${rest.size} 页。")
+                .setNegativeButton("取消", null)
+            if (rest.isNotEmpty()) {
+                builder.setPositiveButton("跳过并导出") { _, _ -> pickFormat(rest, skipped = problems.size) }
+            }
+            builder.show()
+        }
+    }
+
+    private fun pageInfo(f: File): ExportCheck.PageInfo {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        if (f.exists()) BitmapFactory.decodeFile(f.absolutePath, opts)
+        return ExportCheck.PageInfo(f.exists(), f.length(), opts.outWidth, opts.outHeight)
+    }
+
+    private var exportSkipped = 0
+
+    private fun pickFormat(pages: List<File>, skipped: Int) {
+        exportSnapshot = pages
+        exportSkipped = skipped
         val name = safeFileName(book.name) + "_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         MaterialAlertDialogBuilder(this)
-            .setTitle("导出为")
+            .setTitle("导出 ${pages.size} 页为")
             .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）")) { _, which ->
                 if (which == 0) createPdf.launch("$name.pdf") else createZip.launch("$name.zip")
             }
@@ -628,8 +710,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun export(uri: Uri, pdf: Boolean) {
-        val pages = store.pages()
+        val pages = exportSnapshot
         if (pages.isEmpty()) return
+        val skipped = exportSkipped
         exporting = true
         if (detector.isRunning) setAuto(false)
         binding.statusText.text = "正在导出 0/${pages.size}"
@@ -646,12 +729,23 @@ class MainActivity : AppCompatActivity() {
                         if (pdf) Exporter.writePdf(pages, os, progress)
                         else Exporter.writeZip(pages, os, progress)
                     }
+                }.onFailure {
+                    // 中断时删除写了一半的文件，避免留下打不开的 PDF/ZIP；原页面不受影响
+                    runCatching { DocumentsContract.deleteDocument(contentResolver, uri) }
                 }
             }
             exporting = false
+            exportSnapshot = emptyList()
             updateStatusIdle()
-            result.onSuccess { toast("导出完成：${pages.size} 页") }
-                .onFailure { toast("导出失败：${it.message}") }
+            result.onSuccess {
+                toast(if (skipped > 0) "导出完成：${pages.size} 页（跳过 $skipped 页）" else "导出完成：${pages.size} 页")
+            }.onFailure {
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("导出失败")
+                    .setMessage("${it.message ?: it.javaClass.simpleName}\n\n不完整的导出文件已删除，扫描的页面都还在，可以重新导出。")
+                    .setPositiveButton("知道了", null)
+                    .show()
+            }
         }
     }
 
