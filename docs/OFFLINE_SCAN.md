@@ -51,6 +51,16 @@
 - `snapshot()` 返回 CaptureSnapshot（key、pages、needsReview、allReady）。`start(key)` 将整组 queued 转 processing。对每页调用 `finish(key, pageId, outcome)`，outcome 为 PageOutcome.Ready、Review(reason) 或 Failed(reason)。成功返回新快照，过期版本、重复回调、错页或非法状态返回 null，不发布。每页 PageResult 含 pageId、status、reason 和 actions，PageStatus 枚举名小写后为存储值。双页中一页失败，保留该页 failed，另一页成功也转 review，尚未结束的页继续处理。组内有异常即 needsReview，只有全部 ready 才 allReady。
 - C-04 显示原因与 PageAction（CHECK、RETRY、RETAKE）。C-05 保存组键并按逻辑页 ID 原位替换。C-06 串行提交状态及文件，落盘前复核当前 key 和最新快照，过期临时文件丢弃。先暂存成品再报 Ready，处理器抛错时每个未完成页报 Failed，空列表仍按跳过撤销临时组。导出另核对成品完整性。结果通道只保存内存状态，不持有图片、不调度线程。重启时由存储层恢复清单，未完成任务用更高版本重新排队。
 
+### BE-03 离线成像后端（PR #12）
+
+**选型记录（2026-12-15）**。[PaddlePaddle/UVDoc 模型卡](https://huggingface.co/PaddlePaddle/UVDoc) 标 Apache-2.0。[PaddleOCR 官方表](https://www.paddleocr.ai/main/en/version3.x/pipeline_usage/OCR.html) 列出模型 30.3 MB、高性能模式 CPU 869.82 ms。该数值不能外推到 Android，目标机峰值内存、运行库体积、延迟和裁字率未知。暂不打包权重或推理库，也不运行远程服务。当前纯 Kotlin 实现新增模型 0 B。检测按像素线性扫描，预览亮度数组至多 384² 字节，另有缩放图和网格。校正主缓冲预算为 4 ×（源像素数 + 输出像素数 + 输出宽度）字节，4000×3000 同尺寸约 96 MB，另计已有 Bitmap、行对齐、网格与运行时开销。预算不代表可用堆或实测峰值。
+
+- 预览用 `PaperAnalysis.inspect(luma, width, height)`，传正向紧密排列的单页 Y 字节，宽高各 32..512。跨页先用 `spine` 提议分割比例，null 或手动指定时保留既有设置。不要覆盖手动分割线。
+- 后台对每张输出调用 `PageImaging.inspect(page)`，用 `PaperReport.outcome()`（processing 包扩展）取得 Ready 或带原因的 Review。存储失败、缺页等优先按 Failed。单页建议框为归一化像素中心坐标，左上起顺时针，弯曲量为上下缘中点相对直线的纵向偏移。无可用框时仅提示复核。
+- 保留原图并由用户确认边界后，再对同方向、同裁区的高清软件 Bitmap 调用 `PageImaging.correct(page, confirmed, budgetBytes)`。输出为新的不透明 ARGB 图，由调用方回收。网格越界、折叠或主缓冲预算不足返回 null，保留输入并提示复核。异常仍按 BE-02 失败处理。单应变换叠加上下缘抛物线偏移，32×32 网格反向采样，不擦除或填补。
+- 当前适用于深色桌面、亮纸、轻度弯曲。中央分块检测高光和暗块，利用相邻亮度差与二阶差分估计模糊。白底满幅、插图、边缘遮挡、阴影、复杂书脊和无纹理页可能误判或漏检。默认拍照路径未启用自动裁切或自动标记。C-06 保存原图后再联调。
+- JVM 合成样张覆盖矩形、曲边、梯形、局部高光、暗块、软硬边缘、书脊歧义、像素插值与预算。尚无 Android 实测。真机用同一组模拟样张分别记录预览、校正的中位与 P95 耗时、峰值 PSS、误报和裁掉正文的页数占比。与 UVDoc 比较前需另核对移动端运行库授权与兼容性。
+
 ### 存储、导出与 OCR 联调目标
 
 PR #1 的 process 只返回 List<Bitmap>，空列表表示跳过，异常表示失败。不能用空列表表示待复核。OCR、复核信息需要独立结果通道，按页及版本绑定。由 Claude Code 通过 BookStore/PageStore 管理文件，后端不直接写书架目录。
