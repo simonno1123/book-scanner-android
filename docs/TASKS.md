@@ -1,0 +1,35 @@
+# 任务清单
+
+Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始一项时把状态改为"进行中"并写上分支名；合入 `main` 后改为"完成"并写上 PR 号。方案与接口见 [OFFLINE_SCAN.md](OFFLINE_SCAN.md)，协作规则见 [AGENTS.md](../AGENTS.md)。
+
+状态：待办 · 进行中 · 等待（写明在等什么）· 完成
+
+## Codex · 端侧后端
+
+| 编号 | 任务 | 状态 | 备注 |
+|---|---|---|---|
+| BE-01 | SplitPlanner 分页坐标计算与测试 | 等待合并 | PR #2，编译通过、无冲突；请 rebase 到最新 main 后自行合入 |
+| BE-01b | 在 `processing/DefaultPageProcessor` 中改用 SplitPlanner（使用 `options.splitAt`） | 待办 | 依赖 BE-01 |
+| BE-02 | 拍摄分组 captureId / revision、每页处理状态与结果通道（queued/processing/ready/review/failed） | 待办 | Claude 的 C-04、C-05 依赖它；接口先写进 OFFLINE_SCAN.md |
+| BE-03 | P1 成像：边界、模糊、反光、遮挡检测；透视校正与展平 | 待办 | 先评估端侧模型许可证、大小、延时、内存 |
+| BE-04 | P2 离线中文 OCR 与可搜索 PDF 文字层 | 待办 | 默认关闭，禁止联网回退 |
+
+## Claude · Android 前端、存储、导出、发布
+
+| 编号 | 任务 | 状态 | 备注 |
+|---|---|---|---|
+| C-00 | 书架、处理接口、UI-01 分割线、P0 重拍/插页/调序/撤销、CI 与自动发布 | 完成 | PR #1 #3 #4 #5 |
+| C-01 | 存储空间不足时提前提示，避免拍了存不下 | 待办 | |
+| C-02 | 导出前完整性检查（页面缺失、无法读取时提示，不静默漏页；中断清理半成品） | 待办 | |
+| C-03 | 扫描界面精简：常用按钮外的选项收起 | 待办 | |
+| C-04 | 复核入口：显示待复核 / 失败页及原因、可执行操作 | 等待 BE-02 | 未完成前不显示为已启用 |
+| C-05 | 双页成组重拍 | 等待 BE-02 | |
+| C-06 | 接入 BE-02 的处理状态到缩略图与导出 | 等待 BE-02 | |
+
+## 需要负责人（simonno1123）
+
+| 事项 | 说明 |
+|---|---|
+| 固定签名 | 在仓库 Settings → Secrets and variables → Actions 添加 `SIGNING_KEYSTORE_BASE64`、`SIGNING_STORE_PASSWORD`。未添加前每个版本升级需先卸载（会清空已扫页面，请先导出） |
+| 开启 Codex 召唤 | 在 Codex 设置里为本仓库接入 Codex cloud 并打开 Code review，PR 留言 `@codex` 才会生效 |
+| 真机验收 | OFFLINE_SCAN.md「端到端验收」需在真机上完成（飞行模式、连续 100 页等） |
