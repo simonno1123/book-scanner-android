@@ -44,7 +44,14 @@
 - 样例：宽 1001、高 800，0.5f 时左右宽为 500、501。宽 1000，0.4f、右页优先，先返回 [400,1000)，再返回 [0,400)。单页不裁切。测试覆盖越界、NaN、极小尺寸和无重叠无缺列。
 - 规划器只返回坐标，不解码或回收 Bitmap。由 Codex 在 processing/DefaultPageProcessor 中替换原有分割，保留缩放与调用方回收约定。Activity 不再裁切或反转。ProcessOptions 已有 splitAt，接入时使用该比例。自动估计书脊在后续提供，低置信度时提示复核，不静默切掉正文。
 
-### BE-02 起的异步处理（待共同扩展）
+### BE-02 拍摄组和逐页结果（processing 包）
+
+在后台使用独立的 `CaptureResults`，不改 PageProcessor / ProcessOptions。每个逻辑组持有一个实例，构造参数 `CaptureKey(captureId: String, revision: Long, firstPageId: String, secondPageId: String? = null)`。由存储层分配非空 ID，revision 从 0 或更大值开始。页 ID 按处理器输出顺序绑定（右页优先时第一项就是右页），不要根据之后的书架位置重新推断。重拍用新 captureId，重处理可复用原 ID。调用 `replace(key)` 保留有序逻辑页 ID，严格递增版本。新建、删页和拆组由存储层管理。
+
+- `snapshot()` 返回 CaptureSnapshot（key、pages、needsReview、allReady）。`start(key)` 将整组 queued 转 processing。对每页调用 `finish(key, pageId, outcome)`，outcome 为 PageOutcome.Ready、Review(reason) 或 Failed(reason)。成功返回新快照，过期版本、重复回调、错页或非法状态返回 null，不发布。每页 PageResult 含 pageId、status、reason 和 actions，PageStatus 枚举名小写后为存储值。双页中一页失败，保留该页 failed，另一页成功也转 review，尚未结束的页继续处理。组内有异常即 needsReview，只有全部 ready 才 allReady。
+- C-04 显示原因与 PageAction（CHECK、RETRY、RETAKE）。C-05 保存组键并按逻辑页 ID 原位替换。C-06 串行提交状态及文件，落盘前复核当前 key 和最新快照，过期临时文件丢弃。先暂存成品再报 Ready，处理器抛错时每个未完成页报 Failed，空列表仍按跳过撤销临时组。导出另核对成品完整性。结果通道只保存内存状态，不持有图片、不调度线程。重启时由存储层恢复清单，未完成任务用更高版本重新排队。
+
+### 存储、导出与 OCR 联调目标
 
 PR #1 的 process 只返回 List<Bitmap>，空列表表示跳过，异常表示失败。不能用空列表表示待复核。OCR、复核信息需要独立结果通道，按页及版本绑定。由 Claude Code 通过 BookStore/PageStore 管理文件，后端不直接写书架目录。
 
@@ -61,4 +68,4 @@ PR #1 的 process 只返回 List<Bitmap>，空列表表示跳过，异常表示�
 
 ## 当前交接
 
-Claude Code 可先做 UI-01，保持页面保存与导出路径兼容。Codex 已在 PR #2 提供 BE-01 代码，待编译验证。两边在 BE-01 的方法签名落地前可独立开发，主分支不得引用尚不存在的类。
+BE-01 和 BE-01b 已合入。BE-02 提供独立结果通道，待 Claude 在 C-04 至 C-06 接入界面、持久化和导出。

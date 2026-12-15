@@ -10,7 +10,7 @@ Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始�
 |---|---|---|---|
 | BE-01 | SplitPlanner 分页坐标计算与测试 | 完成 | PR #2 · codex/backend-split-planner，单页、偏心分割、逆序及边界测试 |
 | BE-01b | 在 `processing/DefaultPageProcessor` 中改用 SplitPlanner（使用 `options.splitAt`） | 完成 | PR #8 · codex/backend-processor-split · 按当前分割位置和页序裁切，异常比例回退到中线 |
-| BE-02 | 拍摄分组 captureId / revision、每页处理状态与结果通道（queued/processing/ready/review/failed） | 待办 | Claude 的 C-04、C-05 依赖它；接口先写进 OFFLINE_SCAN.md |
+| BE-02 | 拍摄分组 captureId / revision、每页处理状态与结果通道（queued/processing/ready/review/failed） | 完成 | PR #10 · codex/backend-capture-results · 接口见 OFFLINE_SCAN.md |
 | BE-03 | P1 成像：边界、模糊、反光、遮挡检测；透视校正与展平 | 待办 | 先评估端侧模型许可证、大小、延时、内存 |
 | BE-04 | P2 离线中文 OCR 与可搜索 PDF 文字层 | 待办 | 默认关闭，禁止联网回退 |
 
@@ -22,9 +22,9 @@ Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始�
 | C-01 | 存储空间不足时提前提示，避免拍了存不下 | 完成 | PR #7 |
 | C-02 | 导出前完整性检查（页面缺失、无法读取时提示，不静默漏页；中断清理半成品） | 完成 | PR #7 |
 | C-03 | 扫描界面精简：常用按钮外的选项收起 | 完成 | PR #7 |
-| C-04 | 复核入口：显示待复核 / 失败页及原因、可执行操作 | 等待 BE-02 | 未完成前不显示为已启用 |
-| C-05 | 双页成组重拍 | 等待 BE-02 | |
-| C-06 | 接入 BE-02 的处理状态到缩略图与导出 | 等待 BE-02 | |
+| C-04 | 复核入口：显示待复核 / 失败页及原因、可执行操作 | 待办 | 依赖 #10，未完成前不显示为已启用 |
+| C-05 | 双页成组重拍 | 待办 | 依赖 #10 |
+| C-06 | 接入 BE-02 的处理状态到缩略图与导出 | 待办 | 依赖 #10 |
 
 ## 需要负责人（simonno1123）
 
