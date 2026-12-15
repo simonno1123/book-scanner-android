@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.text.InputType
 import android.media.MediaActionSound
 import android.net.Uri
 import android.os.Bundle
@@ -13,6 +14,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.SeekBar
 import android.widget.Toast
@@ -36,6 +38,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import app.bookscanner.databinding.ActivityMainBinding
 import app.bookscanner.databinding.DialogSettingsBinding
+import app.bookscanner.processing.PageProcessor
+import app.bookscanner.processing.PageProcessors
+import app.bookscanner.processing.ProcessOptions
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -55,7 +60,10 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private lateinit var settings: ScanSettings
-    private lateinit var store: PageStore
+    private lateinit var books: BookStore
+    private lateinit var book: BookStore.Book
+    private val store: PageStore get() = book.pages
+    private val processor: PageProcessor = PageProcessors.create()
     private lateinit var adapter: ThumbAdapter
     private lateinit var detector: PageTurnDetector
 
@@ -102,7 +110,8 @@ class MainActivity : AppCompatActivity() {
         setupEdgeToEdge()
 
         settings = ScanSettings(this)
-        store = PageStore(File(filesDir, "pages"))
+        books = BookStore(this)
+        book = books.current()
         analysisExecutor = Executors.newSingleThreadExecutor()
         captureExecutor = Executors.newSingleThreadExecutor()
 
@@ -112,7 +121,7 @@ class MainActivity : AppCompatActivity() {
         )
         applySettings()
 
-        adapter = ThumbAdapter(store::thumbFor) { index, page -> showPage(index, page) }
+        adapter = ThumbAdapter({ store.thumbFor(it) }) { index, page -> showPage(index, page) }
         binding.thumbs.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.thumbs.adapter = adapter
 
@@ -121,7 +130,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnUndo.setOnClickListener { undoLast() }
         binding.btnExport.setOnClickListener { chooseExport() }
         binding.btnSettings.setOnClickListener { showSettings() }
-        binding.btnClear.setOnClickListener { confirmClear() }
+        binding.btnClear.setOnClickListener { showBookshelf() }
         binding.btnTorch.setOnClickListener { toggleTorch() }
         setupTapToFocus()
 
@@ -263,9 +272,8 @@ class MainActivity : AppCompatActivity() {
         if (settings.sound) shutter.play(MediaActionSound.SHUTTER_CLICK)
 
         val extraRotation = settings.extraRotation
-        val split = settings.splitSpread
-        val rightFirst = settings.rightFirst
-        val maxEdge = settings.maxEdge
+        val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge)
+        val target = store // 拍摄过程中切换书架，照片仍存入拍摄时的那本书
 
         ic.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
@@ -276,12 +284,15 @@ class MainActivity : AppCompatActivity() {
                     val raw = image.toBitmap()
                     image.close()
                     val upright = rotate(raw, rotation)
-                    val parts = if (split) splitHalves(upright, rightFirst) else listOf(upright)
-                    for (part in parts) {
-                        val scaled = limitSize(part, maxEdge)
-                        store.save(scaled)
-                        if (scaled !== part) scaled.recycle()
-                        if (part !== upright) part.recycle()
+                    val pages = try {
+                        processor.process(upright, options)
+                    } catch (t: Throwable) {
+                        upright.recycle()
+                        throw t
+                    }
+                    for (page in pages) {
+                        target.save(page)
+                        if (page !== upright) page.recycle()
                         saved++
                     }
                     upright.recycle()
@@ -320,28 +331,12 @@ class MainActivity : AppCompatActivity() {
         return out
     }
 
-    private fun splitHalves(src: Bitmap, rightFirst: Boolean): List<Bitmap> {
-        val half = src.width / 2
-        val left = Bitmap.createBitmap(src, 0, 0, half, src.height)
-        val right = Bitmap.createBitmap(src, half, 0, src.width - half, src.height)
-        return if (rightFirst) listOf(right, left) else listOf(left, right)
-    }
-
-    private fun limitSize(src: Bitmap, maxEdge: Int): Bitmap {
-        val longEdge = max(src.width, src.height)
-        if (maxEdge <= 0 || longEdge <= maxEdge) return src
-        val scale = maxEdge.toFloat() / longEdge
-        return Bitmap.createScaledBitmap(
-            src, max(1, (src.width * scale).roundToInt()), max(1, (src.height * scale).roundToInt()), true
-        )
-    }
-
     // ---------------------------------------------------------------- 页面管理
 
     private fun refreshPages(scrollToEnd: Boolean = false) {
         val pages = store.pages()
         adapter.submit(pages)
-        binding.pageCount.text = "${pages.size} 页"
+        binding.pageCount.text = "《${book.name}》${pages.size} 页"
         if (scrollToEnd && pages.isNotEmpty()) binding.thumbs.scrollToPosition(pages.size - 1)
     }
 
@@ -375,19 +370,79 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun confirmClear() {
-        val n = store.pages().size
-        if (n == 0) return toast("当前没有页面")
+    // ---------------------------------------------------------------- 书架
+
+    private fun showBookshelf() {
+        val all = books.books()
+        val labels = all.map { b ->
+            val mark = if (b.id == book.id) "● " else ""
+            "$mark${b.name}（${b.pages.pages().size} 页）"
+        }.toTypedArray()
         MaterialAlertDialogBuilder(this)
-            .setTitle("开始扫描新书？")
-            .setMessage("将删除当前已扫描的 $n 页。如需保留，请先导出。")
-            .setPositiveButton("删除并开始") { _, _ ->
-                setAuto(false)
-                store.clear()
-                refreshPages()
+            .setTitle("书架")
+            .setItems(labels) { _, which -> openBook(all[which]) }
+            .setPositiveButton("新建一本") { _, _ -> askName("新建一本书", books.defaultName()) { name -> openBook(books.create(name)) } }
+            .setNeutralButton("管理当前书") { _, _ -> manageCurrentBook() }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun openBook(target: BookStore.Book) {
+        if (detector.isRunning) setAuto(false)
+        book = target
+        books.setCurrent(target)
+        refreshPages(scrollToEnd = true)
+    }
+
+    private fun manageCurrentBook() {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("《${book.name}》")
+            .setItems(arrayOf("重命名", "删除这本书")) { _, which ->
+                if (which == 0) {
+                    askName("重命名", book.name) { name ->
+                        book = books.rename(book, name)
+                        refreshPages()
+                    }
+                } else {
+                    confirmDeleteBook()
+                }
+            }
+            .show()
+    }
+
+    private fun confirmDeleteBook() {
+        val n = store.pages().size
+        MaterialAlertDialogBuilder(this)
+            .setTitle("删除《${book.name}》？")
+            .setMessage("将永久删除这本书已扫描的 $n 页。如需保留，请先导出。")
+            .setPositiveButton("删除") { _, _ ->
+                if (detector.isRunning) setAuto(false)
+                books.delete(book)
+                book = books.current()
+                refreshPages(scrollToEnd = true)
             }
             .setNegativeButton("取消", null)
             .show()
+    }
+
+    private fun askName(title: String, initial: String, onOk: (String) -> Unit) {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT
+            setText(initial)
+            setSelectAllOnFocus(true)
+        }
+        val pad = (20 * resources.displayMetrics.density).roundToInt()
+        val box = android.widget.FrameLayout(this).apply {
+            setPadding(pad, pad / 2, pad, 0)
+            addView(input)
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(title)
+            .setView(box)
+            .setPositiveButton("确定") { _, _ -> onOk(input.text.toString().trim().ifBlank { initial }) }
+            .setNegativeButton("取消", null)
+            .show()
+        input.requestFocus()
     }
 
     // ---------------------------------------------------------------- 导出
@@ -395,7 +450,7 @@ class MainActivity : AppCompatActivity() {
     private fun chooseExport() {
         if (store.pages().isEmpty()) return toast("还没有页面可导出")
         if (exporting) return toast("正在导出，请稍候")
-        val name = "扫描_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        val name = safeFileName(book.name) + "_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         MaterialAlertDialogBuilder(this)
             .setTitle("导出为")
             .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）")) { _, which ->
@@ -505,6 +560,9 @@ class MainActivity : AppCompatActivity() {
             insets
         }
     }
+
+    private fun safeFileName(s: String): String =
+        s.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").trim('_').take(40).ifBlank { "扫描" }
 
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
