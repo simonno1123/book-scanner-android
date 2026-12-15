@@ -1,0 +1,83 @@
+package app.bookscanner.processing
+
+import android.graphics.Bitmap
+import app.bookscanner.backend.PaperAnalysis
+import app.bookscanner.backend.PaperFrame
+import app.bookscanner.backend.PaperIssue
+import app.bookscanner.backend.PaperReport
+import app.bookscanner.backend.PaperWarp
+import kotlin.math.roundToInt
+
+/** Call off the UI thread with an upright software bitmap. Input remains caller-owned. */
+object PageImaging {
+    fun inspect(page: Bitmap): PaperReport {
+        val scale = minOf(1.0, 384.0 / maxOf(page.width, page.height))
+        val w = (page.width * scale).roundToInt()
+        val h = (page.height * scale).roundToInt()
+        if (minOf(w, h) < 32) return PaperReport(null, setOf(PaperIssue.BOUNDARY))
+        val preview = Bitmap.createScaledBitmap(page, w, h, true)
+        val luma = ByteArray(w * h)
+        try {
+            val row = IntArray(w)
+            for (y in 0 until h) {
+                preview.getPixels(row, 0, w, 0, y, w, 1)
+                for (x in row.indices) {
+                    val rgb = row[x]
+                    val r = (rgb ushr 16) and 255
+                    val g = (rgb ushr 8) and 255
+                    val b = rgb and 255
+                    luma[y * w + x] = ((77 * r + 150 * g + 29 * b) shr 8).toByte()
+                }
+            }
+        } finally {
+            if (preview !== page) preview.recycle()
+        }
+        return PaperAnalysis.inspect(luma, w, h)
+    }
+
+    /** Explicitly confirmed geometry only. Null means keep the input for review.
+     * Budget covers the source copy, output ARGB pixels and line buffer.
+     */
+    fun correct(page: Bitmap, confirmed: PaperFrame, budgetBytes: Long): Bitmap? {
+        val w = page.width
+        val h = page.height
+        if (minOf(w, h) < 2 || w.toLong() * h > Int.MAX_VALUE) return null
+        val warp = try {
+            PaperWarp(confirmed)
+        } catch (_: IllegalArgumentException) {
+            return null
+        }
+        val (ow, oh) = warp.size(w, h)
+        if (!fitsBudget(w, h, ow, oh, budgetBytes)) return null
+        val pixels = IntArray(w * h)
+        page.getPixels(pixels, 0, w, 0, 0, w, h)
+        val result = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
+        try {
+            warp.render(pixels, w, h) { y, row -> result.setPixels(row, 0, ow, 0, y, ow, 1) }
+            return result
+        } catch (error: Throwable) {
+            result.recycle()
+            throw error
+        }
+    }
+}
+
+fun PaperReport.outcome(): PageOutcome {
+    if (issues.isEmpty() && frame != null) return PageOutcome.Ready
+    val flags = if (frame == null) issues + PaperIssue.BOUNDARY else issues
+    return PageOutcome.Review(flags.joinToString("、") {
+        when (it) {
+            PaperIssue.BOUNDARY -> "页面边界不明确"
+            PaperIssue.BLUR -> "疑似模糊"
+            PaperIssue.GLARE -> "疑似反光"
+            PaperIssue.OCCLUSION -> "疑似遮挡"
+        }
+    })
+}
+
+internal fun fitsBudget(w: Int, h: Int, ow: Int, oh: Int, bytes: Long): Boolean {
+    val source = w.toLong() * h
+    val output = ow.toLong() * oh
+    return source in 1L..Int.MAX_VALUE.toLong() && output in 1L..Int.MAX_VALUE.toLong() &&
+        4L * (source + output + ow) <= bytes
+}
