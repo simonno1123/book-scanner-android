@@ -43,8 +43,10 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import app.bookscanner.databinding.ActivityMainBinding
 import app.bookscanner.databinding.DialogSettingsBinding
+import app.bookscanner.processing.PageAction
 import app.bookscanner.processing.PageProcessor
 import app.bookscanner.processing.PageProcessors
+import app.bookscanner.processing.PageStatus
 import app.bookscanner.processing.ProcessOptions
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +56,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -86,9 +89,18 @@ class MainActivity : AppCompatActivity() {
     /** 下一张照片的特殊用途：重拍某页或插到某页之前。null 表示正常追加。 */
     private sealed class NextShot {
         abstract val store: PageStore
-        data class Retake(override val store: PageStore, val page: File, val number: Int) : NextShot()
+        /** reprocess = true 表示用该页保存的原图重新处理（复核入口的"重新处理"），而不是重拍。 */
+        data class Retake(
+            override val store: PageStore,
+            val page: File,
+            val number: Int,
+            val reprocess: Boolean = false
+        ) : NextShot()
         data class Insert(override val store: PageStore, val index: Int) : NextShot()
     }
+
+    /** 一次处理的结果：flagged 为标记为待复核或失败的页数，processError 为处理器异常信息。 */
+    private data class Outcome(val flagged: Int, val processError: String?)
 
     /** 最近一次拍摄保存的结果，用于"撤销"。 */
     private data class LastShot(val store: PageStore, val files: List<File>, val replaced: File?)
@@ -319,44 +331,95 @@ class MainActivity : AppCompatActivity() {
             override fun onCaptureSuccess(image: ImageProxy) {
                 val saved = mutableListOf<File>()
                 var error: String? = null
+                var outcome: Outcome? = null
                 try {
                     val rotation = (image.imageInfo.rotationDegrees + extraRotation) % 360
                     val raw = image.toBitmap()
                     image.close()
-                    val upright = rotate(raw, rotation)
-                    val pages = try {
-                        processor.process(upright, options)
-                    } catch (t: Throwable) {
-                        upright.recycle()
-                        throw t
-                    }
-                    for ((i, page) in pages.withIndex()) {
-                        val file = when (action) {
-                            is NextShot.Retake ->
-                                if (i == 0) target.replace(action.page, page)
-                                else target.save(page, insertAt = target.indexOf(saved.last()) + 1)
-                            is NextShot.Insert -> target.save(page, insertAt = action.index + i)
-                            null -> target.save(page)
-                        }
-                        saved += file
-                        if (page !== upright) page.recycle()
-                    }
-                    upright.recycle()
+                    outcome = processAndSave(target, rotate(raw, rotation), options, action, saved)
                 } catch (t: Throwable) {
                     error = t.message ?: t.javaClass.simpleName
                 } finally {
                     image.close() // 重复 close 是安全的
                 }
-                runOnUiThread { onCaptureDone(target, action, saved, error) }
+                runOnUiThread { onCaptureDone(target, action, saved, error, outcome) }
             }
 
             override fun onError(exception: ImageCaptureException) {
-                runOnUiThread { onCaptureDone(target, action, emptyList(), exception.message) }
+                runOnUiThread { onCaptureDone(target, action, emptyList(), exception.message, null) }
             }
         })
     }
 
-    private fun onCaptureDone(target: PageStore, action: NextShot?, saved: List<File>, error: String?) {
+    /**
+     * 后台线程：处理一张正向照片，按 action 保存，并按 BE-02 的规则记录每页状态。
+     * 处理器抛错时不丢照片：原图按保存分辨率存为一页并标记"处理失败"，
+     * 可在复核入口重新处理或重拍；导出前会提示这些页。upright 由本函数回收。
+     */
+    private fun processAndSave(
+        target: PageStore,
+        upright: Bitmap,
+        options: ProcessOptions,
+        action: NextShot?,
+        saved: MutableList<File>
+    ): Outcome {
+        val key = CaptureFlow.key(UUID.randomUUID().toString(), options.splitSpread)
+        var processError: String? = null
+        val outputs = try {
+            processor.process(upright, options)
+        } catch (t: Throwable) {
+            processError = t.message ?: t.javaClass.simpleName
+            null
+        }
+        val pages = outputs ?: try {
+            listOf(limitSize(upright, options.maxEdge))
+        } catch (t: Throwable) {
+            upright.recycle()
+            throw t
+        }
+        if (pages.isEmpty()) {
+            upright.recycle()
+            return Outcome(0, null) // 处理器判定不保存这张
+        }
+        val ids = mutableMapOf<String, String>()
+        try {
+            for ((i, page) in pages.withIndex()) {
+                val file = when (action) {
+                    is NextShot.Retake ->
+                        if (i == 0) target.replace(action.page, page)
+                        else target.save(page, insertAt = target.indexOf(saved.last()) + 1)
+                    is NextShot.Insert -> target.save(page, insertAt = action.index + i)
+                    null -> target.save(page)
+                }
+                saved += file
+                key.pageIds.getOrNull(i)?.let { ids[it] = file.name }
+            }
+        } finally {
+            pages.forEach { if (it !== upright) it.recycle() }
+            upright.recycle()
+        }
+        val snapshot = CaptureFlow.settle(key, if (processError != null) 0 else pages.size, processError)
+        val marks = PageMarks.fromSnapshot(snapshot, ids)
+        target.mark(marks)
+        return Outcome(marks.values.count { it != null }, processError)
+    }
+
+    private fun limitSize(src: Bitmap, maxEdge: Int): Bitmap {
+        val longEdge = max(src.width, src.height)
+        if (maxEdge <= 0 || longEdge <= maxEdge) return src
+        val scale = maxEdge.toFloat() / longEdge
+        return Bitmap.createScaledBitmap(
+            src, max(1, (src.width * scale).roundToInt()), max(1, (src.height * scale).roundToInt()), true
+        )
+    }
+
+    private fun onCaptureDone(
+        target: PageStore,
+        action: NextShot?,
+        saved: List<File>,
+        error: String?,
+        outcome: Outcome?
+    ) {
         capturing.set(false)
         detector.onCaptureFinished()
         if (error != null) toast("拍摄失败：$error")
@@ -369,13 +432,45 @@ class MainActivity : AppCompatActivity() {
         val pos = store.indexOf(saved.last())
         refreshPages()
         if (pos >= 0) binding.thumbs.scrollToPosition(pos)
-        when (action) {
-            is NextShot.Retake -> toast(
-                if (saved.size == 1) "已重拍第 ${action.number} 页"
-                else "已重拍第 ${action.number} 页，双页模式另插入了 ${saved.size - 1} 页，请检查"
-            )
-            is NextShot.Insert -> toast("已插入 ${saved.size} 页（第 ${action.index + 1} 页起）")
-            null -> Unit
+        val processError = outcome?.processError
+        val flagged = outcome?.flagged ?: 0
+        when {
+            processError != null ->
+                toast("处理失败：$processError。已保留原图并标为失败页，可在「更多 → 待复核」重新处理或重拍")
+            flagged > 0 -> toast("有 $flagged 页需要复核，可在「更多 → 待复核」查看")
+            action is NextShot.Retake -> {
+                val verb = if (action.reprocess) "重新处理" else "重拍"
+                toast(
+                    if (saved.size == 1) "已${verb}第 ${action.number} 页"
+                    else "已${verb}第 ${action.number} 页，双页模式另插入了 ${saved.size - 1} 页，请检查"
+                )
+            }
+            action is NextShot.Insert -> toast("已插入 ${saved.size} 页（第 ${action.index + 1} 页起）")
+        }
+    }
+
+    /** 复核入口的"重新处理"：用失败页保存的原图，按当前单页/双页设置再处理一次，原位替换。 */
+    private fun retryPage(index: Int, page: File) {
+        if (!capturing.compareAndSet(false, true)) return toast("正在拍摄，请稍候再试")
+        if (detector.isRunning) setAuto(false)
+        val target = store
+        val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge, settings.splitAt)
+        val action = NextShot.Retake(target, page, index + 1, reprocess = true)
+        binding.statusText.text = "正在重新处理第 ${index + 1} 页…"
+        captureExecutor.execute {
+            val saved = mutableListOf<File>()
+            var failure: String? = null
+            var outcome: Outcome? = null
+            try {
+                val bmp = checkNotNull(BitmapFactory.decodeFile(page.absolutePath)) { "无法读取该页原图" }
+                outcome = processAndSave(target, bmp, options, action, saved)
+            } catch (t: Throwable) {
+                failure = t.message ?: t.javaClass.simpleName
+            }
+            runOnUiThread {
+                updateStatusIdle()
+                onCaptureDone(target, action, saved, failure, outcome)
+            }
         }
     }
 
@@ -423,6 +518,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMoreMenu() {
         val menu = PopupMenu(this, binding.btnMore)
+        val flagged = store.reviewItems().size
+        if (flagged > 0) menu.menu.add(0, 4, -1, "待复核（$flagged 页）")
         menu.menu.add(0, 1, 0, if (torchOn) "关闭补光" else "打开补光")
         menu.menu.add(0, 2, 1, "书架")
         menu.menu.add(0, 3, 2, "扫描设置")
@@ -431,6 +528,7 @@ class MainActivity : AppCompatActivity() {
                 1 -> toggleTorch()
                 2 -> showBookshelf()
                 3 -> showSettings()
+                4 -> showReview()
             }
             true
         }
@@ -441,8 +539,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshPages(scrollToEnd: Boolean = false) {
         val pages = store.pages()
-        adapter.submit(pages)
-        binding.pageCount.text = "《${book.name}》${pages.size} 页"
+        val marks = store.marks()
+        adapter.submit(pages, marks.mapValues { it.value.status })
+        val flagged = pages.count { marks[it.name]?.status.let { s -> s == PageStatus.REVIEW || s == PageStatus.FAILED } }
+        binding.pageCount.text =
+            "《${book.name}》${pages.size} 页" + if (flagged > 0) " · $flagged 页待复核" else ""
         if (scrollToEnd && pages.isNotEmpty()) binding.thumbs.scrollToPosition(pages.size - 1)
     }
 
@@ -527,22 +628,70 @@ class MainActivity : AppCompatActivity() {
             adjustViewBounds = true
             setImageBitmap(bmp)
         }
+        val mark = store.marks()[page.name]
+        val title = if (mark == null) "第 ${index + 1} 页"
+        else "第 ${index + 1} 页 · ${PageMarks.label(mark.status)}：${mark.reason ?: ""}".trimEnd('：')
         MaterialAlertDialogBuilder(this)
-            .setTitle("第 ${index + 1} 页")
+            .setTitle(title)
             .setView(iv)
             .setPositiveButton("关闭", null)
             .setNeutralButton("重拍 / 插页 / 调序") { _, _ -> pageActions(index, page) }
-            .setNegativeButton("删除此页") { _, _ ->
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("删除第 ${index + 1} 页？")
-                    .setPositiveButton("删除") { _, _ ->
-                        if ((nextShot as? NextShot.Retake)?.page == page) setNextShot(null)
-                        store.delete(page)
-                        refreshPages()
-                    }
-                    .setNegativeButton("取消", null)
-                    .show()
+            .setNegativeButton("删除此页") { _, _ -> confirmDeletePage(index, page) }
+            .show()
+    }
+
+    private fun confirmDeletePage(index: Int, page: File) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle("删除第 ${index + 1} 页？")
+            .setPositiveButton("删除") { _, _ ->
+                if ((nextShot as? NextShot.Retake)?.page == page) setNextShot(null)
+                store.delete(page)
+                refreshPages()
             }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    // ---------------------------------------------------------------- 复核入口（C-04）
+
+    /** 列出待复核与处理失败的页，显示原因；点选后给出可执行的操作。 */
+    private fun showReview() {
+        val items = store.reviewItems()
+        if (items.isEmpty()) return toast("没有待复核的页")
+        val labels = items.map { "第 ${it.index + 1} 页 · ${PageMarks.label(it.status)}\n${it.reason}" }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("待复核 ${items.size} 页")
+            .setItems(labels) { _, which -> reviewActions(items[which]) }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun reviewActions(item: PageMarks.Item) {
+        val page = store.pages().getOrNull(item.index)?.takeIf { it.name == item.name }
+            ?: return toast("页面已变化，请重新打开待复核列表")
+        val choices = mutableListOf<Pair<String, () -> Unit>>()
+        for (a in item.actions) {
+            choices += PageMarks.actionLabel(a) to when (a) {
+                PageAction.CHECK -> { -> showPage(item.index, page) }
+                PageAction.RETRY -> { -> retryPage(item.index, page) }
+                PageAction.RETAKE -> { ->
+                    if (detector.isRunning) setAuto(false)
+                    setNextShot(NextShot.Retake(store, page, item.index + 1))
+                }
+            }
+        }
+        if (item.status == PageStatus.REVIEW) {
+            choices += "确认无误，清除标记" to { ->
+                store.mark(mapOf(page.name to null))
+                refreshPages()
+                toast("已确认第 ${item.index + 1} 页")
+            }
+        }
+        choices += "删除此页" to { -> confirmDeletePage(item.index, page) }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("第 ${item.index + 1} 页 · ${item.reason}")
+            .setItems(choices.map { it.first }.toTypedArray()) { _, which -> choices[which].second() }
+            .setNegativeButton("返回") { _, _ -> showReview() }
             .show()
     }
 
@@ -671,7 +820,10 @@ class MainActivity : AppCompatActivity() {
         if (pages.isEmpty()) return toast("还没有页面可导出")
         if (detector.isRunning) setAuto(false)
         lifecycleScope.launch {
-            val problems = withContext(Dispatchers.IO) { ExportCheck.problems(pages.map { pageInfo(it) }) }
+            val problems = withContext(Dispatchers.IO) {
+                val marks = store.marks()
+                ExportCheck.problems(pages.map { pageInfo(it, marks[it.name]?.status == PageStatus.FAILED) })
+            }
             if (problems.isEmpty()) {
                 pickFormat(pages, skipped = 0)
                 return@launch
@@ -680,7 +832,7 @@ class MainActivity : AppCompatActivity() {
             val rest = pages.filterIndexed { i, _ -> i !in bad }
             val builder = MaterialAlertDialogBuilder(this@MainActivity)
                 .setTitle("有 ${problems.size} 页无法导出")
-                .setMessage(ExportCheck.describe(problems) + "。\n\n可以先取消，重拍或删除这些页；也可以跳过它们导出其余 ${rest.size} 页。")
+                .setMessage(ExportCheck.describe(problems) + "。\n\n可以先取消，在「更多 → 待复核」重新处理、重拍或删除这些页；也可以跳过它们导出其余 ${rest.size} 页。")
                 .setNegativeButton("取消", null)
             if (rest.isNotEmpty()) {
                 builder.setPositiveButton("跳过并导出") { _, _ -> pickFormat(rest, skipped = problems.size) }
@@ -689,10 +841,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun pageInfo(f: File): ExportCheck.PageInfo {
+    private fun pageInfo(f: File, failed: Boolean): ExportCheck.PageInfo {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         if (f.exists()) BitmapFactory.decodeFile(f.absolutePath, opts)
-        return ExportCheck.PageInfo(f.exists(), f.length(), opts.outWidth, opts.outHeight)
+        return ExportCheck.PageInfo(f.exists(), f.length(), opts.outWidth, opts.outHeight, failed)
     }
 
     private var exportSkipped = 0

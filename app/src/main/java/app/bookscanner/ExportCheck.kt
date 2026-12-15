@@ -6,8 +6,17 @@ package app.bookscanner
  */
 object ExportCheck {
 
-    /** 一页文件的状态：是否存在、字节数、解码出的宽高（读不出为 0）。 */
-    data class PageInfo(val exists: Boolean, val bytes: Long, val width: Int, val height: Int)
+    /**
+     * 一页文件的状态：是否存在、字节数、解码出的宽高（读不出为 0）；
+     * failed 表示处理失败、保存的是未分割的原图（见 [PageMarks]），不应静默混入导出。
+     */
+    data class PageInfo(
+        val exists: Boolean,
+        val bytes: Long,
+        val width: Int,
+        val height: Int,
+        val failed: Boolean = false
+    )
 
     data class Problem(val index: Int, val reason: String)
 
@@ -17,6 +26,7 @@ object ExportCheck {
                 !p.exists -> Problem(i, "文件丢失")
                 p.bytes <= 0 -> Problem(i, "文件为空")
                 p.width <= 0 || p.height <= 0 -> Problem(i, "图片无法读取")
+                p.failed -> Problem(i, "处理失败，尚未分割")
                 else -> null
             }
         }

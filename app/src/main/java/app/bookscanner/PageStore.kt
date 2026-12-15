@@ -1,6 +1,7 @@
 package app.bookscanner
 
 import android.graphics.Bitmap
+import app.bookscanner.processing.PageStatus
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -16,6 +17,7 @@ import kotlin.math.max
 class PageStore(private val dir: File) {
 
     private val manifest = File(dir, "order.txt")
+    private val statusFile = File(dir, "status.txt")
 
     init {
         dir.mkdirs()
@@ -26,6 +28,26 @@ class PageStore(private val dir: File) {
 
     @Synchronized
     fun indexOf(page: File): Int = order().indexOf(page.name)
+
+    /** 每页的处理状态记录（只含 review / failed），见 [PageMarks]。 */
+    @Synchronized
+    fun marks(): Map<String, PageMarks.Mark> = PageMarks.parse(statusFile.takeIf { it.exists() }?.readText())
+
+    @Synchronized
+    fun status(page: File): PageStatus = marks()[page.name]?.status ?: PageStatus.READY
+
+    /** 按页序列出待复核与处理失败的页。 */
+    @Synchronized
+    fun reviewItems(): List<PageMarks.Item> = PageMarks.reviewItems(order(), marks())
+
+    /** 记录若干页的状态；值为 null 表示 ready（清除记录）。 */
+    @Synchronized
+    fun mark(updates: Map<String, PageMarks.Mark?>) {
+        if (updates.isEmpty()) return
+        var m = marks()
+        for ((name, mark) in updates) m = PageMarks.set(m, name, mark)
+        writeMarks(m)
+    }
 
     fun thumbFor(page: File): File = File(dir, "t_" + page.name.removePrefix("p_"))
 
@@ -63,6 +85,7 @@ class PageStore(private val dir: File) {
         File(dir, BAK + thumbFor(original).name).renameTo(thumbFor(original))
         writeOrder(PageOrder.replace(order(), replacement.name, original.name))
         deleteFiles(replacement)
+        clearMark(replacement.name)
         return true
     }
 
@@ -70,6 +93,10 @@ class PageStore(private val dir: File) {
     @Synchronized
     fun purgeBackups() {
         dir.listFiles { f -> f.name.startsWith(BAK) }?.forEach { it.delete() }
+        // 备份删除后，只属于备份的状态记录也一并清掉
+        val m = marks()
+        val live = m.filterKeys { File(dir, it).exists() }
+        if (live.size != m.size) writeMarks(live)
     }
 
     @Synchronized
@@ -81,6 +108,7 @@ class PageStore(private val dir: File) {
     fun delete(page: File) {
         writeOrder(PageOrder.remove(order(), page.name))
         deleteFiles(page)
+        clearMark(page.name)
     }
 
     @Synchronized
@@ -111,7 +139,28 @@ class PageStore(private val dir: File) {
         val thumb = Bitmap.createScaledBitmap(bmp, tw, th, true)
         FileOutputStream(thumbFor(file)).use { thumb.compress(Bitmap.CompressFormat.JPEG, 80, it) }
         if (thumb !== bmp) thumb.recycle()
+        // 编号可能复用已删除页的文件名，新页不能继承旧页的状态
+        clearMark(file.name)
         return file
+    }
+
+    private fun clearMark(name: String) {
+        val m = marks()
+        if (name in m) writeMarks(PageMarks.set(m, name, null))
+    }
+
+    private fun writeMarks(marks: Map<String, PageMarks.Mark>) {
+        val text = PageMarks.serialize(marks)
+        if (text.isEmpty()) {
+            statusFile.delete()
+            return
+        }
+        val tmp = File(dir, "status.txt.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(statusFile)) {
+            statusFile.delete()
+            if (!tmp.renameTo(statusFile)) error("无法保存页面状态")
+        }
     }
 
     /** 先写临时文件再改名，避免写到一半断电留下残缺清单。 */
