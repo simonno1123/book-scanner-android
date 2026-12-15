@@ -39,6 +39,35 @@ object PageOrder {
         return order.mapIndexed { k, n -> if (k == i) newName else n }.filterIndexed { k, n -> k == i || n != newName }
     }
 
+    /**
+     * 成组替换（双页成组重拍及其撤销）：news[i] 原位替换 olds[i]。
+     * 新页多于旧页时，多出的新页按顺序插在最后一个被处理的旧页之后；
+     * 旧页多于新页时，多出的旧页从清单移除。旧页都不在清单时，新页追加到末尾。
+     * 用 (news, olds) 反过来调用即可撤销。
+     */
+    fun replaceGroup(order: List<String>, olds: List<String>, news: List<String>): List<String> {
+        val base = order.filter { it !in news || it in olds }
+        val result = mutableListOf<String>()
+        val placed = mutableSetOf<Int>()
+        var anchor = -1
+        for (name in base) {
+            val i = olds.indexOf(name)
+            if (i < 0) {
+                result += name
+                continue
+            }
+            if (i < news.size) {
+                result += news[i]
+                placed += i
+            }
+            anchor = result.size
+        }
+        val extras = news.indices.filter { it !in placed }.map { news[it] }
+        val at = if (anchor < 0) result.size else anchor
+        result.addAll(at, extras)
+        return result.distinct()
+    }
+
     /** 把 from 位置的页移到 to 位置。 */
     fun move(order: List<String>, from: Int, to: Int): List<String> {
         if (from !in order.indices) return order
