@@ -38,7 +38,13 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew testDebugUnitTest assembleRelease --stacktrace
+          # 依赖仓库偶发限流（HTTP 429）时等待后重试，最多 3 次
+          for attempt in 1 2 3; do
+            if ./gradlew testDebugUnitTest assembleRelease --stacktrace; then break; fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "::warning::第 $attempt 次编译失败，60 秒后重试"
+            sleep 60
+          done
           mkdir -p out
           cp app/build/outputs/apk/release/*.apk "out/BookScanner-1.1.${{ github.run_number }}.apk"
 
