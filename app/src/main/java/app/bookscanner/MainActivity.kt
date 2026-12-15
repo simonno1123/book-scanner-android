@@ -78,6 +78,19 @@ class MainActivity : AppCompatActivity() {
     private var torchOn = false
     private var exporting = false
     private val capturing = AtomicBoolean(false)
+
+    /** 下一张照片的特殊用途：重拍某页或插到某页之前。null 表示正常追加。 */
+    private sealed class NextShot {
+        abstract val store: PageStore
+        data class Retake(override val store: PageStore, val page: File, val number: Int) : NextShot()
+        data class Insert(override val store: PageStore, val index: Int) : NextShot()
+    }
+
+    /** 最近一次拍摄保存的结果，用于"撤销"。 */
+    private data class LastShot(val store: PageStore, val files: List<File>, val replaced: File?)
+
+    private var nextShot: NextShot? = null
+    private var lastShot: LastShot? = null
     private val shutter = MediaActionSound()
 
     private val requestCamera =
@@ -131,6 +144,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnAuto.setOnClickListener { toggleAuto() }
         binding.btnShot.setOnClickListener { capture() }
         binding.btnUndo.setOnClickListener { undoLast() }
+        binding.pendingBanner.setOnClickListener {
+            setNextShot(null)
+            toast("已取消")
+        }
         binding.btnExport.setOnClickListener { chooseExport() }
         binding.btnSettings.setOnClickListener { showSettings() }
         binding.btnClear.setOnClickListener { showBookshelf() }
@@ -291,10 +308,11 @@ class MainActivity : AppCompatActivity() {
         val extraRotation = settings.extraRotation
         val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge, settings.splitAt)
         val target = store // 拍摄过程中切换书架，照片仍存入拍摄时的那本书
+        val action = nextShot?.takeIf { it.store === target }
 
         ic.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                var saved = 0
+                val saved = mutableListOf<File>()
                 var error: String? = null
                 try {
                     val rotation = (image.imageInfo.rotationDegrees + extraRotation) % 360
@@ -307,10 +325,16 @@ class MainActivity : AppCompatActivity() {
                         upright.recycle()
                         throw t
                     }
-                    for (page in pages) {
-                        target.save(page)
+                    for ((i, page) in pages.withIndex()) {
+                        val file = when (action) {
+                            is NextShot.Retake ->
+                                if (i == 0) target.replace(action.page, page)
+                                else target.save(page, insertAt = target.indexOf(saved.last()) + 1)
+                            is NextShot.Insert -> target.save(page, insertAt = action.index + i)
+                            null -> target.save(page)
+                        }
+                        saved += file
                         if (page !== upright) page.recycle()
-                        saved++
                     }
                     upright.recycle()
                 } catch (t: Throwable) {
@@ -318,20 +342,36 @@ class MainActivity : AppCompatActivity() {
                 } finally {
                     image.close() // 重复 close 是安全的
                 }
-                runOnUiThread { onCaptureDone(saved, error) }
+                runOnUiThread { onCaptureDone(target, action, saved, error) }
             }
 
             override fun onError(exception: ImageCaptureException) {
-                runOnUiThread { onCaptureDone(0, exception.message) }
+                runOnUiThread { onCaptureDone(target, action, emptyList(), exception.message) }
             }
         })
     }
 
-    private fun onCaptureDone(saved: Int, error: String?) {
+    private fun onCaptureDone(target: PageStore, action: NextShot?, saved: List<File>, error: String?) {
         capturing.set(false)
         detector.onCaptureFinished()
         if (error != null) toast("拍摄失败：$error")
-        if (saved > 0) refreshPages(scrollToEnd = true)
+        if (saved.isEmpty()) return
+
+        lastShot = LastShot(target, saved, (action as? NextShot.Retake)?.page)
+        if (action != null && nextShot === action) setNextShot(null)
+        if (target !== store) return
+
+        val pos = store.indexOf(saved.last())
+        refreshPages()
+        if (pos >= 0) binding.thumbs.scrollToPosition(pos)
+        when (action) {
+            is NextShot.Retake -> toast(
+                if (saved.size == 1) "已重拍第 ${action.number} 页"
+                else "已重拍第 ${action.number} 页，双页模式另插入了 ${saved.size - 1} 页，请检查"
+            )
+            is NextShot.Insert -> toast("已插入 ${saved.size} 页（第 ${action.index + 1} 页起）")
+            null -> Unit
+        }
     }
 
     private fun flash() {
@@ -357,11 +397,73 @@ class MainActivity : AppCompatActivity() {
         if (scrollToEnd && pages.isNotEmpty()) binding.thumbs.scrollToPosition(pages.size - 1)
     }
 
+    /** 撤销最近一次拍摄（含重拍、插页）；没有记录时删除最后一页。 */
     private fun undoLast() {
-        val last = store.pages().lastOrNull() ?: return toast("还没有页面")
-        store.delete(last)
-        refreshPages(scrollToEnd = true)
-        toast("已删除最后一页")
+        val shot = lastShot?.takeIf { it.store === store && it.files.any(File::exists) }
+        lastShot = null
+        if (shot == null) {
+            val last = store.pages().lastOrNull() ?: return toast("还没有页面")
+            store.delete(last)
+            refreshPages(scrollToEnd = true)
+            toast("已删除最后一页")
+            return
+        }
+        val replaced = shot.replaced
+        if (replaced != null && store.undoReplace(shot.files.first(), replaced)) {
+            shot.files.drop(1).filter(File::exists).forEach { store.delete(it) }
+            refreshPages()
+            toast("已撤销重拍，恢复原页面")
+        } else {
+            val gone = shot.files.filter(File::exists)
+            gone.forEach { store.delete(it) }
+            refreshPages()
+            toast("已撤销上一次拍摄（${gone.size} 页）")
+        }
+    }
+
+    private fun setNextShot(action: NextShot?) {
+        nextShot = action
+        binding.pendingBanner.visibility = if (action == null) View.GONE else View.VISIBLE
+        binding.pendingBanner.text = when (action) {
+            is NextShot.Retake -> "下一张将替换第 ${action.number} 页 · 翻到该页后点 拍一张 或按音量键 · 点此取消"
+            is NextShot.Insert -> "下一张将插到第 ${action.index + 1} 页之前 · 点此取消"
+            null -> ""
+        }
+    }
+
+    private fun pageActions(index: Int, page: File) {
+        val count = store.pages().size
+        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页")
+        MaterialAlertDialogBuilder(this)
+            .setTitle("第 ${index + 1} 页")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        if (detector.isRunning) setAuto(false)
+                        setNextShot(NextShot.Retake(store, page, index + 1))
+                    }
+                    1 -> {
+                        if (detector.isRunning) setAuto(false)
+                        setNextShot(NextShot.Insert(store, index))
+                    }
+                    2 -> movePage(index, index - 1, count)
+                    3 -> movePage(index, index + 1, count)
+                    4 -> askName("移到第几页（1–$count）", (index + 1).toString()) { text ->
+                        val to = text.toIntOrNull()
+                        if (to == null || to !in 1..count) toast("请输入 1 到 $count 之间的数字")
+                        else movePage(index, to - 1, count)
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun movePage(from: Int, to: Int, count: Int) {
+        if (to !in 0 until count || to == from) return
+        store.move(from, to)
+        refreshPages()
+        binding.thumbs.scrollToPosition(to)
+        toast("已移到第 ${to + 1} 页")
     }
 
     private fun showPage(index: Int, page: File) {
@@ -380,9 +482,17 @@ class MainActivity : AppCompatActivity() {
             .setTitle("第 ${index + 1} 页")
             .setView(iv)
             .setPositiveButton("关闭", null)
+            .setNeutralButton("重拍 / 插页 / 调序") { _, _ -> pageActions(index, page) }
             .setNegativeButton("删除此页") { _, _ ->
-                store.delete(page)
-                refreshPages()
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("删除第 ${index + 1} 页？")
+                    .setPositiveButton("删除") { _, _ ->
+                        if ((nextShot as? NextShot.Retake)?.page == page) setNextShot(null)
+                        store.delete(page)
+                        refreshPages()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
             }
             .show()
     }
@@ -444,6 +554,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun openBook(target: BookStore.Book) {
         if (detector.isRunning) setAuto(false)
+        setNextShot(null)
         book = target
         books.setCurrent(target)
         refreshPages(scrollToEnd = true)
@@ -472,6 +583,8 @@ class MainActivity : AppCompatActivity() {
             .setMessage("将永久删除这本书已扫描的 $n 页。如需保留，请先导出。")
             .setPositiveButton("删除") { _, _ ->
                 if (detector.isRunning) setAuto(false)
+                setNextShot(null)
+                lastShot = null
                 books.delete(book)
                 book = books.current()
                 refreshPages(scrollToEnd = true)

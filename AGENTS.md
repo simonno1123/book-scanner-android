@@ -42,7 +42,8 @@ interface PageProcessor {
 ## 数据存储（App 端）
 
 - 书架：`filesDir/books/<id>/`，书名存于 `name.txt`。
-- 页面：`filesDir/books/<id>/pages/p_00001.jpg`，缩略图 `t_00001.jpg`。
+- 页面：`filesDir/books/<id>/pages/p_00001.jpg`，缩略图 `t_00001.jpg`。文件编号只保证唯一，**页序以同目录的 `order.txt` 为准**（一行一个文件名，先写图片再原子替换清单；不在清单里的图片排在末尾，旧数据无清单时按文件名排序）。
+- 重拍时原页改名为 `bak_` 前缀备份，仅用于"撤销"，下一次重拍时清除。
 - 由 `BookStore` 与 `PageStore` 管理，其他模块不要直接读写这些目录。
 
 ## 编译
