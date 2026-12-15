@@ -8,7 +8,7 @@ Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始�
 
 | 编号 | 任务 | 状态 | 备注 |
 |---|---|---|---|
-| BE-01 | SplitPlanner 分页坐标计算与测试 | 等待合并 | PR #2，编译通过、无冲突；请 rebase 到最新 main 后自行合入 |
+| BE-01 | SplitPlanner 分页坐标计算与测试 | 完成 | PR #2 · codex/backend-split-planner，单页、偏心分割、逆序及边界测试 |
 | BE-01b | 在 `processing/DefaultPageProcessor` 中改用 SplitPlanner（使用 `options.splitAt`） | 待办 | 依赖 BE-01 |
 | BE-02 | 拍摄分组 captureId / revision、每页处理状态与结果通道（queued/processing/ready/review/failed） | 待办 | Claude 的 C-04、C-05 依赖它；接口先写进 OFFLINE_SCAN.md |
 | BE-03 | P1 成像：边界、模糊、反光、遮挡检测；透视校正与展平 | 待办 | 先评估端侧模型许可证、大小、延时、内存 |
