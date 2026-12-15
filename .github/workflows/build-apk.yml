@@ -38,9 +38,17 @@ jobs:
           SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --stacktrace
+          ./gradlew testDebugUnitTest assembleRelease --stacktrace
           mkdir -p out
           cp app/build/outputs/apk/release/*.apk "out/BookScanner-1.1.${{ github.run_number }}.apk"
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app/build/reports/tests/
+          if-no-files-found: ignore
 
       - uses: actions/upload-artifact@v4
         with:

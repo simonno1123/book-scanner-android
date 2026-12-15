@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
 import android.widget.ImageView
@@ -27,6 +28,8 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
@@ -132,6 +135,14 @@ class MainActivity : AppCompatActivity() {
         binding.btnSettings.setOnClickListener { showSettings() }
         binding.btnClear.setOnClickListener { showBookshelf() }
         binding.btnTorch.setOnClickListener { toggleTorch() }
+        binding.btnMode.setOnClickListener { toggleSpreadMode() }
+        binding.btnResetSplit.setOnClickListener { resetSplit() }
+        binding.splitOverlay.onSplitChanged = { s ->
+            settings.splitAt = s
+            showSplitToast(s)
+        }
+        binding.splitOverlay.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateSplitUi() }
+        updateSplitUi()
         setupTapToFocus()
 
         shutter.load(MediaActionSound.SHUTTER_CLICK)
@@ -177,11 +188,16 @@ class MainActivity : AppCompatActivity() {
                 val provider = future.get()
                 val rotation = binding.previewView.display?.rotation ?: Surface.ROTATION_0
 
-                val preview = Preview.Builder().build()
+                // 预览与拍照统一 4:3，保证两者视野一致，分割线位置才准确
+                val ratio = ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY)
+                    .build()
+                val preview = Preview.Builder().setResolutionSelector(ratio).build()
                 preview.setSurfaceProvider(binding.previewView.surfaceProvider)
 
                 val capture = ImageCapture.Builder()
                     .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+                    .setResolutionSelector(ratio)
                     .setTargetRotation(rotation)
                     .build()
 
@@ -196,6 +212,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 imageCapture = capture
                 updateStatusIdle()
+                updateSplitUi()
             } catch (e: Exception) {
                 binding.statusText.text = "相机启动失败：${e.message}"
             }
@@ -272,7 +289,7 @@ class MainActivity : AppCompatActivity() {
         if (settings.sound) shutter.play(MediaActionSound.SHUTTER_CLICK)
 
         val extraRotation = settings.extraRotation
-        val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge)
+        val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge, settings.splitAt)
         val target = store // 拍摄过程中切换书架，照片仍存入拍摄时的那本书
 
         ic.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
@@ -368,6 +385,44 @@ class MainActivity : AppCompatActivity() {
                 refreshPages()
             }
             .show()
+    }
+
+    // ---------------------------------------------------------------- 单页 / 双页与分割线
+
+    private fun toggleSpreadMode() {
+        settings.splitSpread = !settings.splitSpread
+        updateSplitUi()
+        toast(if (settings.splitSpread) "双页模式：每张拍左右两页，拖动黄线对准书脊" else "单页模式")
+    }
+
+    private fun resetSplit() {
+        settings.splitAt = 0.5f
+        updateSplitUi()
+        toast("分割线已复位到正中")
+    }
+
+    private fun updateSplitUi() {
+        val spread = settings.splitSpread
+        binding.btnMode.text = getString(if (spread) R.string.mode_double else R.string.mode_single)
+        binding.btnResetSplit.visibility = if (spread) View.VISIBLE else View.GONE
+        binding.splitOverlay.visibility = if (spread) View.VISIBLE else View.GONE
+        if (spread) binding.splitOverlay.configure(uprightAspect(), settings.extraRotation, settings.splitAt)
+    }
+
+    /** 正向原图的宽/高。取自拍照用例的实际分辨率，未就绪时按 4:3 竖拍估计。 */
+    private fun uprightAspect(): Float {
+        val info = imageCapture?.resolutionInfo ?: return 3f / 4f
+        val size = info.resolution
+        if (size.width <= 0 || size.height <= 0) return 3f / 4f
+        val swap = info.rotationDegrees % 180 != 0
+        val w = if (swap) size.height else size.width
+        val h = if (swap) size.width else size.height
+        return w.toFloat() / h
+    }
+
+    private fun showSplitToast(s: Float) {
+        val left = (s * 100).roundToInt()
+        toast("分割位置：左 $left% · 右 ${100 - left}%")
     }
 
     // ---------------------------------------------------------------- 书架
@@ -532,6 +587,7 @@ class MainActivity : AppCompatActivity() {
                 settings.rightFirst = d.switchRightFirst.isChecked
                 settings.sound = d.switchSound.isChecked
                 applySettings()
+                updateSplitUi()
             }
             .setNegativeButton("取消", null)
             .show()
