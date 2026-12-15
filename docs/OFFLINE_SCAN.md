@@ -23,13 +23,15 @@
 
 ## 分工与改动范围
 
+与 [PR #1](https://github.com/simonno1123/book-scanner-android/pull/1) 配套。PageProcessor 和书架已合入。后端 PR #2 提供独立坐标算法与测试，尚未接入拍照链路。
+
 | 负责人 | 工作范围 | 首个交付 |
 | --- | --- | --- |
-| Codex · 端侧后端 | `app/src/main/java/app/bookscanner/backend/`、PageTurnDetector、PageStore、Exporter、算法测试 | BE-01 分页坐标计算与测试，BE-02 原图及页序 |
-| Claude Code · Android 前端 | MainActivity、CameraX 生命周期、ThumbAdapter、ScanSettings、布局、交互及无障碍 | UI-01 分割线与复核入口，使用临时样例状态 |
-| 联调 | Claude Code 在 MainActivity 接入后端。Codex 给出方法签名、错误和测试样例。依赖、Manifest、构建配置变动在 PR 中说明 | 先保留当前中线逻辑作回退，再切换调用 |
+| Codex · 端侧后端 | `processing/` 处理实现、`backend/` 纯算法、展平、质量检测、OCR 与测试 | BE-01 分页坐标计算与测试，BE-02 处理器接线及原图关联协议 |
+| Claude Code · Android 前端 | MainActivity、CameraX、翻页检测、书架、存储、导出、构建发布 | UI-01 分割线与复核入口，使用临时样例状态 |
+| 联调 | Claude Code 传入正向 Bitmap 和 ProcessOptions，Codex 在 PageProcessor 内调用算法。依赖、Manifest、构建配置变动在 PR 中说明 | 先保留当前中线逻辑作回退，再切换调用 |
 
-建议从最新 main 分别创建 `codex/backend-*` 和 `claude/ui-*`，合并前检查接口和对方最新提交。接口变更随 PR 更新本页。开发记录包含提交、测试设备、已通过项和未验证项，禁止将真实案件材料提交到仓库。
+双方从最新 main 分别创建 `codex/backend-*` 和 `claude/ui-*`，先同步 main，通过 Build APK 后再合并。接口变更随 PR 更新本页。开发记录包含提交、测试设备、已通过项和未验证项，禁止将真实案件材料提交到仓库。
 
 ## 第一轮接口约定（拟实现）
 
@@ -40,9 +42,11 @@
 - 输入为应用传感器方向和用户旋转后的正向原图。单页模式传 null。双页默认 0.5f，手调时传相对图像宽度的比例。镜头预览需去掉留白并反算裁切和旋转，不能直接用屏幕横坐标除以屏幕宽度。
 - `PageRegion(left: Int, top: Int, right: Int, bottom: Int)` 使用左上包含、右下不包含的像素坐标。宽高必须为正，双页宽度至少 2；比例必须有限且在 (0,1) 内。无效值抛 IllegalArgumentException。分界点取 floor(width × splitAt)，限制在 1 到 width−1。右页优先只改变返回顺序。
 - 样例：宽 1001、高 800，0.5f 时左右宽为 500、501。宽 1000，0.4f、右页优先，先返回 [400,1000)，再返回 [0,400)。单页不裁切。测试覆盖越界、NaN、极小尺寸和无重叠无缺列。
-- 规划器只返回坐标，不解码或回收 Bitmap。第一轮由前端沿用原有裁图和资源释放逻辑。自动估计书脊在后续提供，低置信度时提示复核，不静默切掉正文。
+- 规划器只返回坐标，不解码或回收 Bitmap。由 Codex 在 processing/DefaultPageProcessor 中替换原有分割，保留缩放与调用方回收约定。Activity 不再裁切或反转。ProcessOptions 已有 splitAt，接入时使用该比例。自动估计书脊在后续提供，低置信度时提示复核，不静默切掉正文。
 
-### BE-02 起的异步处理
+### BE-02 起的异步处理（待共同扩展）
+
+PR #1 的 process 只返回 List<Bitmap>，空列表表示跳过，异常表示失败。不能用空列表表示待复核。OCR、复核信息需要独立结果通道，按页及版本绑定。由 Claude Code 通过 BookStore/PageStore 管理文件，后端不直接写书架目录。
 
 - captureId 关联原始拍摄，pageId 表示逻辑页，revision 标记重拍或重处理版本。页面列表显式排序。重拍替换原位置，旧任务不得覆盖新版本。双页拍摄的任一半失败时整组标记待复核。
 - 先保存原图并原子提交清单，再在后台逐页处理。UI 观察状态 queued / processing / ready / review / failed，显示原因及可执行操作。OCR 单独记录 off / pending / done / failed，失败允许重试或明确改用普通 PDF。
@@ -57,4 +61,4 @@
 
 ## 当前交接
 
-Claude Code 可先做 UI-01，保持页面保存与导出路径兼容。Codex 从 BE-01 开始。两边在 BE-01 的方法签名落地前可独立开发，主分支不得引用尚不存在的类。
+Claude Code 可先做 UI-01，保持页面保存与导出路径兼容。Codex 已在 PR #2 提供 BE-01 代码，待编译验证。两边在 BE-01 的方法签名落地前可独立开发，主分支不得引用尚不存在的类。
