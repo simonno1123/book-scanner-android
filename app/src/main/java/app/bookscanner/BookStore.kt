@@ -9,9 +9,10 @@ import java.io.File
  */
 class BookStore(context: Context) {
 
-    data class Book(val id: String, val name: String, val dir: File) {
-        val pages: PageStore by lazy { PageStore(File(dir, "pages")) }
-    }
+    /** 同一本书始终对应同一个 [PageStore] 实例（改名后也是），保证加锁与身份比较有效。 */
+    data class Book(val id: String, val name: String, val dir: File, val pages: PageStore)
+
+    private val stores = HashMap<String, PageStore>()
 
     private val root = File(context.filesDir, "books").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("books", Context.MODE_PRIVATE)
@@ -62,6 +63,7 @@ class BookStore(context: Context) {
     @Synchronized
     fun delete(book: Book) {
         book.dir.deleteRecursively()
+        stores.remove(book.id)
         if (prefs.getString(KEY_CURRENT, null) == book.id) prefs.edit().remove(KEY_CURRENT).apply()
     }
 
@@ -69,7 +71,8 @@ class BookStore(context: Context) {
 
     private fun load(dir: File): Book {
         val name = File(dir, NAME_FILE).takeIf { it.exists() }?.readText()?.trim().orEmpty()
-        return Book(dir.name, name.ifBlank { "未命名书" }, dir)
+        val pages = stores.getOrPut(dir.name) { PageStore(File(dir, "pages")) }
+        return Book(dir.name, name.ifBlank { "未命名书" }, dir, pages)
     }
 
     /** 1.0 版把页面放在 filesDir/pages，升级时移成第一本书，避免丢页。 */
