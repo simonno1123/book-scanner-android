@@ -89,13 +89,19 @@ class MainActivity : AppCompatActivity() {
     /** 下一张照片的特殊用途：重拍某页或插到某页之前。null 表示正常追加。 */
     private sealed class NextShot {
         abstract val store: PageStore
-        /** reprocess = true 表示用该页保存的原图重新处理（复核入口的"重新处理"），而不是重拍。 */
+        /**
+         * 重拍 pages（双页成组重拍时为同组两页，按组内逻辑页顺序），新照片的输出依次原位替换。
+         * reprocess = true 表示用该页保存的原图重新处理（复核入口的"重新处理"），而不是重拍。
+         */
         data class Retake(
             override val store: PageStore,
-            val page: File,
+            val pages: List<File>,
             val number: Int,
             val reprocess: Boolean = false
-        ) : NextShot()
+        ) : NextShot() {
+            val page: File get() = pages.first()
+            val numbers: String get() = pages.map { store.indexOf(it) + 1 }.filter { it > 0 }.joinToString("、")
+        }
         data class Insert(override val store: PageStore, val index: Int) : NextShot()
     }
 
@@ -103,7 +109,7 @@ class MainActivity : AppCompatActivity() {
     private data class Outcome(val flagged: Int, val processError: String?)
 
     /** 最近一次拍摄保存的结果，用于"撤销"。 */
-    private data class LastShot(val store: PageStore, val files: List<File>, val replaced: File?)
+    private data class LastShot(val store: PageStore, val files: List<File>, val replaced: List<File>)
 
     private var nextShot: NextShot? = null
     private var lastShot: LastShot? = null
@@ -363,7 +369,11 @@ class MainActivity : AppCompatActivity() {
         action: NextShot?,
         saved: MutableList<File>
     ): Outcome {
-        val key = CaptureFlow.key(UUID.randomUUID().toString(), options.splitSpread)
+        // 重拍用新 captureId；重新处理沿用原组 ID、版本加一（BE-02 约定）
+        val prev = (action as? NextShot.Retake)?.takeIf { it.reprocess }
+            ?.let { target.groups()[it.page.name] }
+        val key = if (prev != null) CaptureFlow.key(prev.captureId, options.splitSpread, prev.revision + 1)
+        else CaptureFlow.key(UUID.randomUUID().toString(), options.splitSpread)
         var processError: String? = null
         val outputs = try {
             processor.process(upright, options)
@@ -383,22 +393,24 @@ class MainActivity : AppCompatActivity() {
         }
         val ids = mutableMapOf<String, String>()
         try {
-            for ((i, page) in pages.withIndex()) {
-                val file = when (action) {
-                    is NextShot.Retake ->
-                        if (i == 0) target.replace(action.page, page)
-                        else target.save(page, insertAt = target.indexOf(saved.last()) + 1)
-                    is NextShot.Insert -> target.save(page, insertAt = action.index + i)
-                    null -> target.save(page)
+            if (action is NextShot.Retake) {
+                // 按逻辑页顺序原位替换：第 1 张输出替换组内第 1 页，依此类推
+                saved += target.replaceGroup(action.pages, pages)
+            } else {
+                for ((i, page) in pages.withIndex()) {
+                    saved += when (action) {
+                        is NextShot.Insert -> target.save(page, insertAt = action.index + i)
+                        else -> target.save(page)
+                    }
                 }
-                saved += file
-                key.pageIds.getOrNull(i)?.let { ids[it] = file.name }
             }
+            saved.forEachIndexed { i, file -> key.pageIds.getOrNull(i)?.let { ids[it] = file.name } }
         } finally {
             pages.forEach { if (it !== upright) it.recycle() }
             upright.recycle()
         }
         val snapshot = CaptureFlow.settle(key, if (processError != null) 0 else pages.size, processError)
+        target.recordGroup(key, ids)
         val marks = PageMarks.fromSnapshot(snapshot, ids)
         target.mark(marks)
         return Outcome(marks.values.count { it != null }, processError)
@@ -425,7 +437,7 @@ class MainActivity : AppCompatActivity() {
         if (error != null) toast("拍摄失败：$error")
         if (saved.isEmpty()) return
 
-        lastShot = LastShot(target, saved, (action as? NextShot.Retake)?.page)
+        lastShot = LastShot(target, saved, (action as? NextShot.Retake)?.pages ?: emptyList())
         if (action != null && nextShot === action) setNextShot(null)
         if (target !== store) return
 
@@ -440,9 +452,14 @@ class MainActivity : AppCompatActivity() {
             flagged > 0 -> toast("有 $flagged 页需要复核，可在「更多 → 待复核」查看")
             action is NextShot.Retake -> {
                 val verb = if (action.reprocess) "重新处理" else "重拍"
+                val old = action.pages.size
                 toast(
-                    if (saved.size == 1) "已${verb}第 ${action.number} 页"
-                    else "已${verb}第 ${action.number} 页，双页模式另插入了 ${saved.size - 1} 页，请检查"
+                    when {
+                        saved.size == old && old == 1 -> "已${verb}第 ${action.number} 页"
+                        saved.size == old -> "已${verb}整组 $old 页（第 ${action.number} 页起）"
+                        saved.size > old -> "已${verb}，新照片输出 ${saved.size} 页，多出的 ${saved.size - old} 页已插在其后，请检查"
+                        else -> "已${verb}，新照片只输出 ${saved.size} 页，原组另 ${old - saved.size} 页已移除，可撤销恢复"
+                    }
                 )
             }
             action is NextShot.Insert -> toast("已插入 ${saved.size} 页（第 ${action.index + 1} 页起）")
@@ -455,7 +472,7 @@ class MainActivity : AppCompatActivity() {
         if (detector.isRunning) setAuto(false)
         val target = store
         val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge, settings.splitAt)
-        val action = NextShot.Retake(target, page, index + 1, reprocess = true)
+        val action = NextShot.Retake(target, listOf(page), index + 1, reprocess = true)
         binding.statusText.text = "正在重新处理第 ${index + 1} 页…"
         captureExecutor.execute {
             val saved = mutableListOf<File>()
@@ -559,8 +576,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val replaced = shot.replaced
-        if (replaced != null && store.undoReplace(shot.files.first(), replaced)) {
-            shot.files.drop(1).filter(File::exists).forEach { store.delete(it) }
+        if (replaced.isNotEmpty() && store.undoReplaceGroup(shot.files, replaced)) {
             refreshPages()
             toast("已撤销重拍，恢复原页面")
         } else {
@@ -575,7 +591,9 @@ class MainActivity : AppCompatActivity() {
         nextShot = action
         binding.pendingBanner.visibility = if (action == null) View.GONE else View.VISIBLE
         binding.pendingBanner.text = when (action) {
-            is NextShot.Retake -> "下一张将替换第 ${action.number} 页 · 翻到该页后点 拍一张 或按音量键 · 点此取消"
+            is NextShot.Retake ->
+                if (action.pages.size > 1) "下一张将整组替换第 ${action.numbers} 页 · 翻到该跨页后点 拍一张 或按音量键 · 点此取消"
+                else "下一张将替换第 ${action.number} 页 · 翻到该页后点 拍一张 或按音量键 · 点此取消"
             is NextShot.Insert -> "下一张将插到第 ${action.index + 1} 页之前 · 点此取消"
             null -> ""
         }
@@ -588,10 +606,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("第 ${index + 1} 页")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> {
-                        if (detector.isRunning) setAuto(false)
-                        setNextShot(NextShot.Retake(store, page, index + 1))
-                    }
+                    0 -> chooseRetake(index, page)
                     1 -> {
                         if (detector.isRunning) setAuto(false)
                         setNextShot(NextShot.Insert(store, index))
@@ -605,6 +620,32 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            .show()
+    }
+
+    /**
+     * 重拍入口（C-05）：该页来自一次双页拍摄、同组另一页仍在时，可选整组重拍；
+     * 新照片的两页按逻辑页顺序原位替换整组，组外页序不变。
+     */
+    private fun chooseRetake(index: Int, page: File) {
+        val group = store.groupOf(page)
+        fun start(pages: List<File>) {
+            if (detector.isRunning) setAuto(false)
+            val first = pages.map { store.indexOf(it) }.filter { it >= 0 }.minOrNull() ?: index
+            setNextShot(NextShot.Retake(store, pages, first + 1))
+        }
+        if (group.size < 2) return start(listOf(page))
+        val numbers = group.map { store.indexOf(it) + 1 }.joinToString("、")
+        val hint = if (settings.splitSpread) "" else "\n\n当前为单页模式，整组重拍前请先切换到双页模式。"
+        MaterialAlertDialogBuilder(this)
+            .setTitle("第 ${index + 1} 页来自一次双页拍摄")
+            .setMessage("同组页面：第 $numbers 页。整组重拍会用新照片的两页原位替换这两页。$hint")
+            .setPositiveButton("整组重拍") { _, _ ->
+                if (!settings.splitSpread) toast("请先切换到双页模式再整组重拍")
+                else start(group)
+            }
+            .setNeutralButton("只重拍此页") { _, _ -> start(listOf(page)) }
+            .setNegativeButton("取消", null)
             .show()
     }
 
@@ -644,7 +685,7 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle("删除第 ${index + 1} 页？")
             .setPositiveButton("删除") { _, _ ->
-                if ((nextShot as? NextShot.Retake)?.page == page) setNextShot(null)
+                if ((nextShot as? NextShot.Retake)?.pages?.contains(page) == true) setNextShot(null)
                 store.delete(page)
                 refreshPages()
             }
@@ -674,10 +715,7 @@ class MainActivity : AppCompatActivity() {
             choices += PageMarks.actionLabel(a) to when (a) {
                 PageAction.CHECK -> { -> showPage(item.index, page) }
                 PageAction.RETRY -> { -> retryPage(item.index, page) }
-                PageAction.RETAKE -> { ->
-                    if (detector.isRunning) setAuto(false)
-                    setNextShot(NextShot.Retake(store, page, item.index + 1))
-                }
+                PageAction.RETAKE -> { -> chooseRetake(item.index, page) }
             }
         }
         if (item.status == PageStatus.REVIEW) {

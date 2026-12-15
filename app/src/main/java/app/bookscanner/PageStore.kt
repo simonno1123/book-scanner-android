@@ -1,6 +1,7 @@
 package app.bookscanner
 
 import android.graphics.Bitmap
+import app.bookscanner.processing.CaptureKey
 import app.bookscanner.processing.PageStatus
 import java.io.File
 import java.io.FileOutputStream
@@ -18,6 +19,7 @@ class PageStore(private val dir: File) {
 
     private val manifest = File(dir, "order.txt")
     private val statusFile = File(dir, "status.txt")
+    private val groupFile = File(dir, "groups.txt")
 
     init {
         dir.mkdirs()
@@ -65,28 +67,64 @@ class PageStore(private val dir: File) {
      * 以便 [undoReplace] 撤销；只保留最近一次的备份。old 已不存在时追加到末尾。
      */
     @Synchronized
-    fun replace(old: File, bmp: Bitmap, quality: Int = 90): File {
+    fun replace(old: File, bmp: Bitmap, quality: Int = 90): File =
+        replaceGroup(listOf(old), listOf(bmp), quality).first()
+
+    /**
+     * 成组重拍（C-05）：bmps[i] 原位替换 olds[i]（按组内逻辑页顺序）。
+     * 新图多于旧页时多出的插在其后；旧页多于新图时多出的旧页移出页序。
+     * 被替换或移出的旧页都改名为备份，可用 [undoReplaceGroup] 一次撤销。
+     */
+    @Synchronized
+    fun replaceGroup(olds: List<File>, bmps: List<Bitmap>, quality: Int = 90): List<File> {
+        require(bmps.isNotEmpty())
         purgeBackups()
-        val current = order()
-        val file = writeImage(bmp, quality)
-        writeOrder(PageOrder.replace(current, old.name, file.name))
-        if (old.exists()) {
+        val files = bmps.map { writeImage(it, quality) }
+        writeOrder(PageOrder.replaceGroup(order(), olds.map { it.name }, files.map { it.name }))
+        for (old in olds) {
+            if (!old.exists()) continue
             old.renameTo(File(dir, BAK + old.name))
             thumbFor(old).renameTo(File(dir, BAK + thumbFor(old).name))
         }
-        return file
+        return files
     }
 
     /** 撤销一次重拍：恢复 original，删除 replacement。成功返回 true。 */
     @Synchronized
-    fun undoReplace(replacement: File, original: File): Boolean {
-        val bak = File(dir, BAK + original.name)
-        if (!bak.exists() || !bak.renameTo(original)) return false
-        File(dir, BAK + thumbFor(original).name).renameTo(thumbFor(original))
-        writeOrder(PageOrder.replace(order(), replacement.name, original.name))
-        deleteFiles(replacement)
-        clearMark(replacement.name)
+    fun undoReplace(replacement: File, original: File): Boolean =
+        undoReplaceGroup(listOf(replacement), listOf(original))
+
+    /** 撤销一次成组重拍：恢复 originals 到原位置，删除 replacements。没有可恢复的备份时返回 false。 */
+    @Synchronized
+    fun undoReplaceGroup(replacements: List<File>, originals: List<File>): Boolean {
+        val restored = originals.filter { orig ->
+            val bak = File(dir, BAK + orig.name)
+            if (!bak.exists() || orig.exists() || !bak.renameTo(orig)) return@filter false
+            File(dir, BAK + thumbFor(orig).name).renameTo(thumbFor(orig))
+            true
+        }
+        if (restored.isEmpty()) return false
+        writeOrder(PageOrder.replaceGroup(order(), replacements.map { it.name }, restored.map { it.name }))
+        replacements.forEach { deleteFiles(it) }
+        clearRecords(replacements.map { it.name })
         return true
+    }
+
+    /** 拍摄组记录（见 [CaptureGroups]）。 */
+    @Synchronized
+    fun groups(): Map<String, CaptureGroups.Entry> =
+        CaptureGroups.parse(groupFile.takeIf { it.exists() }?.readText())
+
+    /** 与 page 同组、仍在页序中的页（按组内逻辑页顺序，含 page 本身）。 */
+    @Synchronized
+    fun groupOf(page: File): List<File> =
+        CaptureGroups.members(groups(), page.name, order()).map { File(dir, it) }
+
+    /** 记录一次拍摄的组键：ids 为逻辑页 ID → 已保存的文件名。 */
+    @Synchronized
+    fun recordGroup(key: CaptureKey, ids: Map<String, String>) {
+        if (ids.isEmpty()) return
+        writeGroups(CaptureGroups.record(groups(), key, ids))
     }
 
     /** 删除重拍备份。 */
@@ -97,6 +135,9 @@ class PageStore(private val dir: File) {
         val m = marks()
         val live = m.filterKeys { File(dir, it).exists() }
         if (live.size != m.size) writeMarks(live)
+        val g = groups()
+        val liveGroups = g.filterKeys { File(dir, it).exists() }
+        if (liveGroups.size != g.size) writeGroups(liveGroups)
     }
 
     @Synchronized
@@ -108,7 +149,7 @@ class PageStore(private val dir: File) {
     fun delete(page: File) {
         writeOrder(PageOrder.remove(order(), page.name))
         deleteFiles(page)
-        clearMark(page.name)
+        clearRecords(listOf(page.name))
     }
 
     @Synchronized
@@ -125,7 +166,9 @@ class PageStore(private val dir: File) {
         PageOrder.resolve(manifest.takeIf { it.exists() }?.readText(), onDisk())
 
     private fun writeImage(bmp: Bitmap, quality: Int): File {
-        val n = PageOrder.nextNumber(onDisk())
+        // 备份文件仍可能被撤销恢复，编号不能与它们重复
+        val backups = dir.list { _, n -> n.startsWith(BAK + "p_") }?.map { it.removePrefix(BAK) } ?: emptyList()
+        val n = PageOrder.nextNumber(onDisk() + backups)
         val file = File(dir, String.format(Locale.US, "p_%05d.jpg", n))
         val tmp = File(dir, file.name + ".tmp")
         FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
@@ -139,14 +182,33 @@ class PageStore(private val dir: File) {
         val thumb = Bitmap.createScaledBitmap(bmp, tw, th, true)
         FileOutputStream(thumbFor(file)).use { thumb.compress(Bitmap.CompressFormat.JPEG, 80, it) }
         if (thumb !== bmp) thumb.recycle()
-        // 编号可能复用已删除页的文件名，新页不能继承旧页的状态
-        clearMark(file.name)
+        // 编号可能复用已删除页的文件名，新页不能继承旧页的状态和分组
+        clearRecords(listOf(file.name))
         return file
     }
 
-    private fun clearMark(name: String) {
-        val m = marks()
-        if (name in m) writeMarks(PageMarks.set(m, name, null))
+    private fun clearRecords(names: List<String>) {
+        var m = marks()
+        if (names.any { it in m }) {
+            for (n in names) m = PageMarks.set(m, n, null)
+            writeMarks(m)
+        }
+        val g = groups()
+        if (names.any { it in g }) writeGroups(CaptureGroups.remove(g, names))
+    }
+
+    private fun writeGroups(groups: Map<String, CaptureGroups.Entry>) {
+        val text = CaptureGroups.serialize(groups)
+        if (text.isEmpty()) {
+            groupFile.delete()
+            return
+        }
+        val tmp = File(dir, "groups.txt.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(groupFile)) {
+            groupFile.delete()
+            if (!tmp.renameTo(groupFile)) error("无法保存拍摄分组")
+        }
     }
 
     private fun writeMarks(marks: Map<String, PageMarks.Mark>) {
