@@ -1,6 +1,8 @@
 package app.bookscanner.processing
 
 import android.graphics.Bitmap
+import app.bookscanner.backend.PageRegion
+import app.bookscanner.backend.SplitPlanner
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -8,20 +10,16 @@ import kotlin.math.roundToInt
 class DefaultPageProcessor : PageProcessor {
 
     override fun process(photo: Bitmap, options: ProcessOptions): List<Bitmap> {
-        val parts = if (options.splitSpread) splitHalves(photo, options.splitAt, options.rightFirst) else listOf(photo)
-        return parts.map { part ->
+        val regions = options.pageRegions(photo.width, photo.height)
+        return regions.map { region ->
+            val part = if (regions.size == 1) photo else Bitmap.createBitmap(
+                photo, region.left, region.top,
+                region.right - region.left, region.bottom - region.top
+            )
             val scaled = limitSize(part, options.maxEdge)
             if (scaled !== part && part !== photo) part.recycle()
             scaled
         }
-    }
-
-    private fun splitHalves(src: Bitmap, splitAt: Float, rightFirst: Boolean): List<Bitmap> {
-        val half = if (splitAt == 0.5f || !splitAt.isFinite()) src.width / 2
-            else (src.width * splitAt).toInt().coerceIn(1, src.width - 1)
-        val left = Bitmap.createBitmap(src, 0, 0, half, src.height)
-        val right = Bitmap.createBitmap(src, half, 0, src.width - half, src.height)
-        return if (rightFirst) listOf(right, left) else listOf(left, right)
     }
 
     private fun limitSize(src: Bitmap, maxEdge: Int): Bitmap {
@@ -35,4 +33,11 @@ class DefaultPageProcessor : PageProcessor {
             true
         )
     }
+}
+
+/** Coordinates are in the upright photo, before any output downscaling. */
+internal fun ProcessOptions.pageRegions(width: Int, height: Int): List<PageRegion> {
+    // A stale or invalid preview position must not turn a spread into a single page.
+    val seam = if (splitSpread) splitAt.takeIf { it > 0f && it < 1f } ?: 0.5f else null
+    return SplitPlanner.plan(width, height, seam, rightFirst)
 }
