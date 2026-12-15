@@ -30,6 +30,11 @@ class ScanSettings(context: Context) {
         get() = prefs.getBoolean("split", false)
         set(v) = prefs.edit().putBoolean("split", v).apply()
 
+    /** 双页分割位置（输出图从左往右的比例），0.5 为正中。 */
+    var splitAt: Float
+        get() = prefs.getFloat("split_at", 0.5f)
+        set(v) = prefs.edit().putFloat("split_at", if (v.isFinite()) v.coerceIn(0.1f, 0.9f) else 0.5f).apply()
+
     var rightFirst: Boolean
         get() = prefs.getBoolean("right_first", false)
         set(v) = prefs.edit().putBoolean("right_first", v).apply()

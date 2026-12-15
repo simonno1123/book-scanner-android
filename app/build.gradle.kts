@@ -52,6 +52,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     val camerax = "1.4.1"
 
     implementation("androidx.core:core-ktx:1.15.0")

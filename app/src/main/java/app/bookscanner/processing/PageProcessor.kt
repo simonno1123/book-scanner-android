@@ -28,7 +28,9 @@ data class ProcessOptions(
     /** 拆分时右页在先（竖排古籍）。 */
     val rightFirst: Boolean,
     /** 保存时长边上限（像素），0 表示不缩放。 */
-    val maxEdge: Int
+    val maxEdge: Int,
+    /** 双页分割位置：输出图从左往右的比例，(0,1)，默认 0.5 为正中。仅 splitSpread 时有效。 */
+    val splitAt: Float = 0.5f
 )
 
 object PageProcessors {

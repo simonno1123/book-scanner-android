@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 class DefaultPageProcessor : PageProcessor {
 
     override fun process(photo: Bitmap, options: ProcessOptions): List<Bitmap> {
-        val parts = if (options.splitSpread) splitHalves(photo, options.rightFirst) else listOf(photo)
+        val parts = if (options.splitSpread) splitHalves(photo, options.splitAt, options.rightFirst) else listOf(photo)
         return parts.map { part ->
             val scaled = limitSize(part, options.maxEdge)
             if (scaled !== part && part !== photo) part.recycle()
@@ -16,8 +16,9 @@ class DefaultPageProcessor : PageProcessor {
         }
     }
 
-    private fun splitHalves(src: Bitmap, rightFirst: Boolean): List<Bitmap> {
-        val half = src.width / 2
+    private fun splitHalves(src: Bitmap, splitAt: Float, rightFirst: Boolean): List<Bitmap> {
+        val half = if (splitAt == 0.5f || !splitAt.isFinite()) src.width / 2
+            else (src.width * splitAt).toInt().coerceIn(1, src.width - 1)
         val left = Bitmap.createBitmap(src, 0, 0, half, src.height)
         val right = Bitmap.createBitmap(src, half, 0, src.width - half, src.height)
         return if (rightFirst) listOf(right, left) else listOf(left, right)
