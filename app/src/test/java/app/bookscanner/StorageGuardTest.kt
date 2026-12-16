@@ -19,22 +19,27 @@ class StorageGuardTest {
     }
 
     @Test fun lowAndFullThresholds() {
-        val per = StorageGuard.estimatePageBytes(2400)
+        val per = StorageGuard.estimateShotBytes(2400, false)
         val reserve = 50 * mb
         assertEquals(Level.LOW, StorageGuard.level(reserve + per * 50, 2400, false))
         assertEquals(Level.FULL, StorageGuard.level(reserve + per * 5, 2400, false))
         assertEquals(Level.FULL, StorageGuard.level(0, 2400, false))
     }
 
-    @Test fun spreadModeNeedsTwiceTheSpace() {
-        val per = StorageGuard.estimatePageBytes(2400)
-        val free = 50 * mb + per * 15
+    @Test fun spreadModeNeedsMoreSpace() {
+        val free = 50 * mb + StorageGuard.estimateShotBytes(2400, false) * 11
         assertEquals(Level.LOW, StorageGuard.level(free, 2400, splitSpread = false))
         assertEquals(Level.FULL, StorageGuard.level(free, 2400, splitSpread = true))
     }
 
+    @Test fun shotEstimateIncludesKeptOriginal() {
+        val page = StorageGuard.estimatePageBytes(2400)
+        assertEquals(page + StorageGuard.estimateOriginalBytes(), StorageGuard.estimateShotBytes(2400, false))
+        assertEquals(page * 2 + StorageGuard.estimateOriginalBytes(), StorageGuard.estimateShotBytes(2400, true))
+    }
+
     @Test fun shotsLeftNeverNegative() {
         assertEquals(0L, StorageGuard.shotsLeft(0, 2400, false))
-        assertEquals(10L, StorageGuard.shotsLeft(50 * mb + StorageGuard.estimatePageBytes(1600) * 10, 1600, false))
+        assertEquals(10L, StorageGuard.shotsLeft(50 * mb + StorageGuard.estimateShotBytes(1600, false) * 10, 1600, false))
     }
 }
