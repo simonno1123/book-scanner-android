@@ -8,7 +8,7 @@ import app.bookscanner.databinding.ItemThumbBinding
 import app.bookscanner.processing.PageStatus
 import java.io.File
 
-/** 底部缩略图列表。点击某页 → 预览 / 删除。待复核、处理失败的页在页码上标出。 */
+/** 底部缩略图列表。点击某页 → 预览 / 删除。处理中、待复核、处理失败的页在页码上标出。 */
 class ThumbAdapter(
     private val thumbOf: (File) -> File,
     private val onClick: (index: Int, page: File) -> Unit
@@ -39,6 +39,10 @@ class ThumbAdapter(
             PageStatus.FAILED -> {
                 holder.b.thumbLabel.text = "$number 失败"
                 holder.b.thumbLabel.setBackgroundColor(0xE6C62828.toInt())
+            }
+            PageStatus.QUEUED, PageStatus.PROCESSING -> {
+                holder.b.thumbLabel.text = "$number 处理中"
+                holder.b.thumbLabel.setBackgroundColor(0xE61565C0.toInt())
             }
             PageStatus.REVIEW -> {
                 holder.b.thumbLabel.text = "$number 复核"
