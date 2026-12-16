@@ -2,10 +2,13 @@ package app.bookscanner
 
 import android.graphics.Bitmap
 import app.bookscanner.processing.CaptureKey
+import app.bookscanner.processing.CaptureSnapshot
 import app.bookscanner.processing.PageStatus
+import app.bookscanner.processing.ProcessOptions
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.max
 
 /**
@@ -20,6 +23,7 @@ class PageStore(private val dir: File) {
     private val manifest = File(dir, "order.txt")
     private val statusFile = File(dir, "status.txt")
     private val groupFile = File(dir, "groups.txt")
+    private val queueFile = File(dir, "queue.txt")
 
     init {
         dir.mkdirs()
@@ -127,6 +131,210 @@ class PageStore(private val dir: File) {
         writeGroups(CaptureGroups.record(groups(), key, ids))
     }
 
+    // ------------------------------------------------------------ 后台处理队列（C-06）
+
+    /** 已暂存、尚未提交的成品（不在页序中）。 */
+    class Staged(val image: File, val thumb: File)
+
+    fun file(name: String): File = File(dir, name)
+
+    /** 待处理的任务（键为占位页文件名），见 [CaptureQueue]。 */
+    @Synchronized
+    fun jobs(): Map<String, CaptureQueue.Job> = CaptureQueue.parse(queueFile.takeIf { it.exists() }?.readText())
+
+    /** 该页是否仍在排队或处理中（这时不能重拍或重新处理）。 */
+    @Synchronized
+    fun isPending(page: File): Boolean = page.name in jobs()
+
+    /** 某次拍摄（captureId + revision）目前在页序中的页：占位页或处理后的成品。 */
+    @Synchronized
+    fun filesOf(captureId: String, revision: Long): List<File> {
+        val g = groups()
+        return order().filter { n -> g[n]?.let { it.captureId == captureId && it.revision == revision } == true }
+            .map { File(dir, it) }
+    }
+
+    /**
+     * 拍照后先保存原图：bmp 存为占位页（queued），按 insertAt 插入或原位替换 replacing
+     * （被替换的页改为备份，可撤销），并登记后台任务。返回任务，交给后台处理。
+     */
+    @Synchronized
+    fun enqueue(
+        bmp: Bitmap,
+        captureId: String,
+        options: ProcessOptions,
+        insertAt: Int? = null,
+        replacing: List<File> = emptyList(),
+        quality: Int = 95
+    ): CaptureQueue.Job {
+        val current = order()
+        if (replacing.isNotEmpty()) purgeBackups()
+        val file = writeImage(bmp, quality)
+        val job = CaptureQueue.Job(file.name, captureId, 0, options, replaced = replacing.map { it.name })
+        // 先登记任务和状态，再提交页序：页序里出现的占位页一定能被恢复
+        writeJobs(CaptureQueue.put(jobs(), job))
+        writeMarks(PageMarks.set(marks(), file.name, PageMarks.Mark(PageStatus.QUEUED, null)))
+        writeGroups(CaptureGroups.record(groups(), job.key, mapOf(job.key.firstPageId to file.name)))
+        writeOrder(
+            if (replacing.isEmpty()) PageOrder.insert(current, file.name, insertAt)
+            else PageOrder.replaceGroup(current, replacing.map { it.name }, listOf(file.name))
+        )
+        for (old in replacing) {
+            if (!old.exists()) continue
+            old.renameTo(File(dir, BAK + old.name))
+            thumbFor(old).renameTo(File(dir, BAK + thumbFor(old).name))
+        }
+        return job
+    }
+
+    /** 复核入口的"重新处理"：已有的一页重新排队（沿用 captureId，版本由调用方加一）。页已不在页序中时返回 null。 */
+    @Synchronized
+    fun requeue(page: File, captureId: String, revision: Long, options: ProcessOptions): CaptureQueue.Job? {
+        if (page.name !in order()) return null
+        val job = CaptureQueue.Job(page.name, captureId, revision, options, reprocess = true)
+        writeJobs(CaptureQueue.put(jobs(), job))
+        writeMarks(PageMarks.set(marks(), page.name, PageMarks.Mark(PageStatus.QUEUED, null)))
+        writeGroups(CaptureGroups.record(groups(), job.key, mapOf(job.key.firstPageId to page.name)))
+        return job
+    }
+
+    /**
+     * 打开一本书时恢复上次未完成的任务：清掉暂存的半成品，占位页仍在的任务用更高版本重新排队；
+     * 停在排队 / 处理中却没有任务的页改标为失败。返回需要重新提交的任务。
+     */
+    @Synchronized
+    fun recover(): List<CaptureQueue.Job> {
+        dir.listFiles { f -> f.name.startsWith(STAGE) }?.forEach { it.delete() }
+        val jobs = CaptureQueue.recover(jobs(), order())
+        writeJobs(jobs.associateBy { it.file })
+        var m = marks()
+        var g = groups()
+        for (j in jobs) {
+            m = PageMarks.set(m, j.file, PageMarks.Mark(PageStatus.QUEUED, null))
+            g = CaptureGroups.record(g, j.key, mapOf(j.key.firstPageId to j.file))
+        }
+        for (name in CaptureQueue.orphaned(m, jobs)) {
+            m = PageMarks.set(m, name, PageMarks.Mark(PageStatus.FAILED, CaptureQueue.INTERRUPTED))
+        }
+        writeMarks(m)
+        writeGroups(g)
+        return jobs
+    }
+
+    /** 开始处理：任务仍有效时标为 processing 并返回 true。 */
+    @Synchronized
+    fun startJob(job: CaptureQueue.Job): Boolean {
+        if (!isCurrent(job)) return false
+        writeMarks(PageMarks.set(marks(), job.file, PageMarks.Mark(PageStatus.PROCESSING, null)))
+        return true
+    }
+
+    /** 暂存一张成品（不进页序）。可在锁外调用。 */
+    fun stage(bmp: Bitmap, quality: Int = 90): Staged {
+        val id = UUID.randomUUID().toString()
+        val staged = Staged(File(dir, "$STAGE$id.jpg"), File(dir, "${STAGE}t_$id.jpg"))
+        try {
+            val ok = FileOutputStream(staged.image).use { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
+            check(ok) { "无法保存页面" }
+            writeThumb(bmp, staged.thumb)
+        } catch (t: Throwable) {
+            discard(staged)
+            throw t
+        }
+        return staged
+    }
+
+    fun discard(staged: Staged) {
+        staged.image.delete()
+        staged.thumb.delete()
+    }
+
+    /**
+     * 提交处理结果：先复核任务仍有效（过期则丢弃暂存的成品并返回 null），
+     * 再把成品按逻辑页顺序原位替换占位页，写入每页状态与组键。
+     * 普通拍摄的占位页随后删除；重新处理的原页改为备份，可撤销。
+     */
+    @Synchronized
+    fun commit(job: CaptureQueue.Job, staged: List<Staged>, snapshot: CaptureSnapshot): List<File>? {
+        if (!isCurrent(job)) {
+            staged.forEach { discard(it) }
+            return null
+        }
+        val current = order()
+        val placeholder = File(dir, job.file)
+        val placeholderThumb = thumbFor(placeholder)
+        // 先把占位页移出 p_ 命名：中途断电时不会与成品重复出现在页序里
+        val prefix = if (job.reprocess) BAK else STAGE
+        val parked = File(dir, prefix + placeholder.name)
+        val parkedThumb = File(dir, prefix + placeholderThumb.name)
+        check(placeholder.renameTo(parked)) { "无法替换占位页" }
+        placeholderThumb.renameTo(parkedThumb)
+        val files = staged.map { s ->
+            val f = nextFile()
+            check(s.image.renameTo(f)) { "无法保存页面" }
+            s.thumb.renameTo(thumbFor(f))
+            f
+        }
+        val names = files.map { it.name }
+        writeOrder(PageOrder.replaceGroup(current, listOf(job.file), names))
+
+        val ids = LinkedHashMap<String, String>()
+        names.forEachIndexed { i, n -> job.key.pageIds.getOrNull(i)?.let { ids[it] = n } }
+        var m = PageMarks.set(
+            marks(), job.file,
+            // 重新处理被撤销时恢复出来的仍是未分割的失败页
+            if (job.reprocess) PageMarks.Mark(PageStatus.FAILED, "处理失败（已撤销重新处理）") else null
+        )
+        for ((name, mark) in PageMarks.fromSnapshot(snapshot, ids)) m = PageMarks.set(m, name, mark)
+        writeMarks(m)
+        writeGroups(CaptureGroups.record(CaptureGroups.remove(groups(), listOf(job.file)), job.key, ids))
+        writeJobs(CaptureQueue.remove(jobs(), listOf(job.file)))
+        if (!job.reprocess) {
+            parked.delete()
+            parkedThumb.delete()
+        }
+        return files
+    }
+
+    /** 处理器抛错或无法读取原图：保留占位页（原图）并标为失败，可重新处理或重拍。任务已过期时返回 false。 */
+    @Synchronized
+    fun failJob(job: CaptureQueue.Job, error: String): Boolean {
+        if (!isCurrent(job)) return false
+        val snapshot = CaptureFlow.settle(job.key, 0, error)
+        var m = marks()
+        for ((name, mark) in PageMarks.fromSnapshot(snapshot, mapOf(job.key.firstPageId to job.file))) {
+            m = PageMarks.set(m, name, mark)
+        }
+        writeMarks(m)
+        writeJobs(CaptureQueue.remove(jobs(), listOf(job.file)))
+        return true
+    }
+
+    /**
+     * 处理器返回空列表（判定不保存）：普通拍摄撤销占位页；重拍时恢复被替换的页；
+     * 重新处理时保留原页并标为待复核，由用户确认或删除。任务已过期时返回 false。
+     */
+    @Synchronized
+    fun skipJob(job: CaptureQueue.Job): Boolean {
+        if (!isCurrent(job)) return false
+        val placeholder = File(dir, job.file)
+        when {
+            job.reprocess -> {
+                writeMarks(
+                    PageMarks.set(
+                        marks(), job.file,
+                        PageMarks.Mark(PageStatus.REVIEW, "重新处理时被判定为不需保存（空白或误拍），请确认或删除")
+                    )
+                )
+                writeJobs(CaptureQueue.remove(jobs(), listOf(job.file)))
+            }
+            job.replaced.isNotEmpty() &&
+                undoReplaceGroup(listOf(placeholder), job.replaced.map { File(dir, it) }) -> Unit
+            else -> delete(placeholder)
+        }
+        return true
+    }
+
     /** 删除重拍备份。 */
     @Synchronized
     fun purgeBackups() {
@@ -166,10 +374,7 @@ class PageStore(private val dir: File) {
         PageOrder.resolve(manifest.takeIf { it.exists() }?.readText(), onDisk())
 
     private fun writeImage(bmp: Bitmap, quality: Int): File {
-        // 备份文件仍可能被撤销恢复，编号不能与它们重复
-        val backups = dir.list { _, n -> n.startsWith(BAK + "p_") }?.map { it.removePrefix(BAK) } ?: emptyList()
-        val n = PageOrder.nextNumber(onDisk() + backups)
-        val file = File(dir, String.format(Locale.US, "p_%05d.jpg", n))
+        val file = nextFile()
         val tmp = File(dir, file.name + ".tmp")
         FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
         if (!tmp.renameTo(file)) {
@@ -177,17 +382,48 @@ class PageStore(private val dir: File) {
             error("无法保存页面")
         }
 
-        val tw = 160
-        val th = max(1, bmp.height * tw / max(1, bmp.width))
-        val thumb = Bitmap.createScaledBitmap(bmp, tw, th, true)
-        FileOutputStream(thumbFor(file)).use { thumb.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-        if (thumb !== bmp) thumb.recycle()
+        writeThumb(bmp, thumbFor(file))
         // 编号可能复用已删除页的文件名，新页不能继承旧页的状态和分组
         clearRecords(listOf(file.name))
         return file
     }
 
+    /** 下一个可用的页面文件名。备份文件仍可能被撤销恢复，编号不能与它们重复。 */
+    private fun nextFile(): File {
+        val backups = dir.list { _, n -> n.startsWith(BAK + "p_") }?.map { it.removePrefix(BAK) } ?: emptyList()
+        return File(dir, String.format(Locale.US, "p_%05d.jpg", PageOrder.nextNumber(onDisk() + backups)))
+    }
+
+    private fun writeThumb(bmp: Bitmap, target: File) {
+        val tw = 160
+        val th = max(1, bmp.height * tw / max(1, bmp.width))
+        val thumb = Bitmap.createScaledBitmap(bmp, tw, th, true)
+        try {
+            FileOutputStream(target).use { thumb.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+        } finally {
+            if (thumb !== bmp) thumb.recycle()
+        }
+    }
+
+    private fun isCurrent(job: CaptureQueue.Job): Boolean = CaptureQueue.isCurrent(jobs(), order(), job)
+
+    private fun writeJobs(jobs: Map<String, CaptureQueue.Job>) {
+        val text = CaptureQueue.serialize(jobs)
+        if (text.isEmpty()) {
+            queueFile.delete()
+            return
+        }
+        val tmp = File(dir, "queue.txt.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(queueFile)) {
+            queueFile.delete()
+            if (!tmp.renameTo(queueFile)) error("无法保存处理队列")
+        }
+    }
+
     private fun clearRecords(names: List<String>) {
+        val q = jobs()
+        if (names.any { it in q }) writeJobs(CaptureQueue.remove(q, names))
         var m = marks()
         if (names.any { it in m }) {
             for (n in names) m = PageMarks.set(m, n, null)
@@ -242,5 +478,7 @@ class PageStore(private val dir: File) {
 
     private companion object {
         const val BAK = "bak_"
+        /** 后台处理暂存的成品（及处理完成时暂放的占位页），不以 p_ 开头，不会混进页序。 */
+        const val STAGE = "stage_"
     }
 }

@@ -9,10 +9,11 @@ import java.io.File
  */
 class BookStore(context: Context) {
 
-    /** 同一本书始终对应同一个 [PageStore] 实例（改名后也是），保证加锁与身份比较有效。 */
+    /**
+     * 同一本书始终对应同一个 [PageStore] 实例（改名后、界面重建后也是），
+     * 保证加锁与身份比较有效；后台处理队列（[ProcessingQueue]）与界面共用同一实例。
+     */
     data class Book(val id: String, val name: String, val dir: File, val pages: PageStore)
-
-    private val stores = HashMap<String, PageStore>()
 
     private val root = File(context.filesDir, "books").apply { mkdirs() }
     private val prefs = context.getSharedPreferences("books", Context.MODE_PRIVATE)
@@ -63,7 +64,7 @@ class BookStore(context: Context) {
     @Synchronized
     fun delete(book: Book) {
         book.dir.deleteRecursively()
-        stores.remove(book.id)
+        synchronized(stores) { stores.remove(book.dir.absolutePath) }
         if (prefs.getString(KEY_CURRENT, null) == book.id) prefs.edit().remove(KEY_CURRENT).apply()
     }
 
@@ -71,7 +72,7 @@ class BookStore(context: Context) {
 
     private fun load(dir: File): Book {
         val name = File(dir, NAME_FILE).takeIf { it.exists() }?.readText()?.trim().orEmpty()
-        val pages = stores.getOrPut(dir.name) { PageStore(File(dir, "pages")) }
+        val pages = synchronized(stores) { stores.getOrPut(dir.absolutePath) { PageStore(File(dir, "pages")) } }
         return Book(dir.name, name.ifBlank { "未命名书" }, dir, pages)
     }
 
@@ -93,6 +94,8 @@ class BookStore(context: Context) {
     }
 
     private companion object {
+        /** 进程内共享：键为书目录的绝对路径。 */
+        val stores = HashMap<String, PageStore>()
         const val KEY_CURRENT = "current_book"
         const val NAME_FILE = "name.txt"
     }

@@ -8,7 +8,7 @@ import app.bookscanner.processing.PageOutcome
 /**
  * 一次拍摄（或重新处理）的结果归并（纯逻辑，便于单元测试）。
  *
- * 处理仍在拍照回调里同步完成（异步队列见 C-06），这里只负责按 BE-02 的
+ * 处理在后台队列中进行（C-06，见 [ProcessingQueue]），这里只负责按 BE-02 的
  * [CaptureResults] 规则得出每个逻辑页的最终状态：
  *  - 处理器抛错：本组所有逻辑页为 failed，原图另存为一页供重新处理或重拍；
  *  - 双页只输出了一页：缺的那页 failed，已保存的那页随之转为 review。

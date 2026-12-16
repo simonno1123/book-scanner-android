@@ -44,8 +44,6 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import app.bookscanner.databinding.ActivityMainBinding
 import app.bookscanner.databinding.DialogSettingsBinding
 import app.bookscanner.processing.PageAction
-import app.bookscanner.processing.PageProcessor
-import app.bookscanner.processing.PageProcessors
 import app.bookscanner.processing.PageStatus
 import app.bookscanner.processing.ProcessOptions
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -71,7 +69,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var books: BookStore
     private lateinit var book: BookStore.Book
     private val store: PageStore get() = book.pages
-    private val processor: PageProcessor = PageProcessors.create()
     private lateinit var adapter: ThumbAdapter
     private lateinit var detector: PageTurnDetector
 
@@ -89,15 +86,11 @@ class MainActivity : AppCompatActivity() {
     /** 下一张照片的特殊用途：重拍某页或插到某页之前。null 表示正常追加。 */
     private sealed class NextShot {
         abstract val store: PageStore
-        /**
-         * 重拍 pages（双页成组重拍时为同组两页，按组内逻辑页顺序），新照片的输出依次原位替换。
-         * reprocess = true 表示用该页保存的原图重新处理（复核入口的"重新处理"），而不是重拍。
-         */
+        /** 重拍 pages（双页成组重拍时为同组两页，按组内逻辑页顺序），新照片的输出依次原位替换。 */
         data class Retake(
             override val store: PageStore,
             val pages: List<File>,
-            val number: Int,
-            val reprocess: Boolean = false
+            val number: Int
         ) : NextShot() {
             val page: File get() = pages.first()
             val numbers: String get() = pages.map { store.indexOf(it) + 1 }.filter { it > 0 }.joinToString("、")
@@ -105,15 +98,25 @@ class MainActivity : AppCompatActivity() {
         data class Insert(override val store: PageStore, val index: Int) : NextShot()
     }
 
-    /** 一次处理的结果：flagged 为标记为待复核或失败的页数，processError 为处理器异常信息。 */
-    private data class Outcome(val flagged: Int, val processError: String?)
-
-    /** 最近一次拍摄保存的结果，用于"撤销"。 */
-    private data class LastShot(val store: PageStore, val files: List<File>, val replaced: List<File>)
+    /**
+     * 最近一次拍摄，用于"撤销"。按 captureId + revision 找当前的页：
+     * 还在排队时是占位页，处理完成后是成品页。replaced 为被替换下来（已备份）的原页。
+     */
+    private data class LastShot(
+        val store: PageStore,
+        val captureId: String,
+        val revision: Long,
+        val replaced: List<File>
+    )
 
     private var nextShot: NextShot? = null
     private var lastShot: LastShot? = null
     private val shutter = MediaActionSound()
+
+    /** 后台处理结果回调（C-06）；在处理线程调用，切回主线程更新界面。 */
+    private val onProcessedListener: (ProcessingQueue.Result) -> Unit = { r ->
+        runOnUiThread { if (!isDestroyed) onProcessed(r) }
+    }
 
     private val requestCamera =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -189,6 +192,8 @@ class MainActivity : AppCompatActivity() {
         setupTapToFocus()
 
         shutter.load(MediaActionSound.SHUTTER_CLICK)
+        ProcessingQueue.listener = onProcessedListener
+        resumeQueue(store)
         refreshPages()
 
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
@@ -210,6 +215,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
+        if (ProcessingQueue.listener === onProcessedListener) ProcessingQueue.listener = null
         shutter.release()
     }
 
@@ -340,160 +346,122 @@ class MainActivity : AppCompatActivity() {
 
         ic.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
             override fun onCaptureSuccess(image: ImageProxy) {
-                val saved = mutableListOf<File>()
+                var job: CaptureQueue.Job? = null
                 var error: String? = null
-                var outcome: Outcome? = null
                 try {
                     val rotation = (image.imageInfo.rotationDegrees + extraRotation) % 360
                     val raw = image.toBitmap()
                     image.close()
-                    outcome = processAndSave(target, rotate(raw, rotation), options, action, saved)
+                    val upright = rotate(raw, rotation)
+                    try {
+                        job = saveOriginal(target, upright, options, action)
+                    } finally {
+                        upright.recycle()
+                    }
                 } catch (t: Throwable) {
                     error = t.message ?: t.javaClass.simpleName
                 } finally {
                     image.close() // 重复 close 是安全的
                 }
-                runOnUiThread { onCaptureDone(target, action, saved, error, outcome) }
+                runOnUiThread { onCaptureDone(target, action, job, error) }
             }
 
             override fun onError(exception: ImageCaptureException) {
-                runOnUiThread { onCaptureDone(target, action, emptyList(), exception.message, null) }
+                runOnUiThread { onCaptureDone(target, action, null, exception.message) }
             }
         })
     }
 
     /**
-     * 后台线程：处理一张正向照片，按 action 保存，并按 BE-02 的规则记录每页状态。
-     * 处理器抛错时不丢照片：原图按保存分辨率存为一页并标记"处理失败"，
-     * 可在复核入口重新处理或重拍；导出前会提示这些页。upright 由本函数回收。
+     * 拍照线程（C-06）：先把正向原图存为占位页（排队中）并按 action 插入或原位替换，
+     * 再交给后台队列处理；拍摄不等处理完成。upright 由调用方回收。
+     * 重拍用新的 captureId（BE-02 约定）。
      */
-    private fun processAndSave(
+    private fun saveOriginal(
         target: PageStore,
         upright: Bitmap,
         options: ProcessOptions,
-        action: NextShot?,
-        saved: MutableList<File>
-    ): Outcome {
-        // 重拍用新 captureId；重新处理沿用原组 ID、版本加一（BE-02 约定）
-        val prev = (action as? NextShot.Retake)?.takeIf { it.reprocess }
-            ?.let { target.groups()[it.page.name] }
-        val key = if (prev != null) CaptureFlow.key(prev.captureId, options.splitSpread, prev.revision + 1)
-        else CaptureFlow.key(UUID.randomUUID().toString(), options.splitSpread)
-        var processError: String? = null
-        val outputs = try {
-            processor.process(upright, options)
-        } catch (t: Throwable) {
-            processError = t.message ?: t.javaClass.simpleName
-            null
+        action: NextShot?
+    ): CaptureQueue.Job {
+        val captureId = UUID.randomUUID().toString()
+        val job = when (action) {
+            is NextShot.Retake -> target.enqueue(upright, captureId, options, replacing = action.pages)
+            is NextShot.Insert -> target.enqueue(upright, captureId, options, insertAt = action.index)
+            null -> target.enqueue(upright, captureId, options)
         }
-        val pages = outputs ?: try {
-            listOf(limitSize(upright, options.maxEdge))
-        } catch (t: Throwable) {
-            upright.recycle()
-            throw t
-        }
-        if (pages.isEmpty()) {
-            upright.recycle()
-            return Outcome(0, null) // 处理器判定不保存这张
-        }
-        val ids = mutableMapOf<String, String>()
-        try {
-            if (action is NextShot.Retake) {
-                // 按逻辑页顺序原位替换：第 1 张输出替换组内第 1 页，依此类推
-                saved += target.replaceGroup(action.pages, pages)
-            } else {
-                for ((i, page) in pages.withIndex()) {
-                    saved += when (action) {
-                        is NextShot.Insert -> target.save(page, insertAt = action.index + i)
-                        else -> target.save(page)
-                    }
-                }
-            }
-            saved.forEachIndexed { i, file -> key.pageIds.getOrNull(i)?.let { ids[it] = file.name } }
-        } finally {
-            pages.forEach { if (it !== upright) it.recycle() }
-            upright.recycle()
-        }
-        val snapshot = CaptureFlow.settle(key, if (processError != null) 0 else pages.size, processError)
-        target.recordGroup(key, ids)
-        val marks = PageMarks.fromSnapshot(snapshot, ids)
-        target.mark(marks)
-        return Outcome(marks.values.count { it != null }, processError)
+        ProcessingQueue.submit(target, job)
+        return job
     }
 
-    private fun limitSize(src: Bitmap, maxEdge: Int): Bitmap {
-        val longEdge = max(src.width, src.height)
-        if (maxEdge <= 0 || longEdge <= maxEdge) return src
-        val scale = maxEdge.toFloat() / longEdge
-        return Bitmap.createScaledBitmap(
-            src, max(1, (src.width * scale).roundToInt()), max(1, (src.height * scale).roundToInt()), true
-        )
+    /** 打开一本书时，恢复上次退出时未处理完的页（每本书每次启动只恢复一次）。 */
+    private fun resumeQueue(target: PageStore) {
+        val n = ProcessingQueue.recover(target)
+        if (n > 0) toast("继续处理上次未完成的 $n 张照片")
     }
 
     private fun onCaptureDone(
         target: PageStore,
         action: NextShot?,
-        saved: List<File>,
-        error: String?,
-        outcome: Outcome?
+        job: CaptureQueue.Job?,
+        error: String?
     ) {
         capturing.set(false)
         detector.onCaptureFinished()
         if (error != null) toast("拍摄失败：$error")
-        if (saved.isEmpty()) return
+        if (job == null) return
 
-        lastShot = LastShot(target, saved, (action as? NextShot.Retake)?.pages ?: emptyList())
+        lastShot = LastShot(target, job.captureId, job.revision, (action as? NextShot.Retake)?.pages ?: emptyList())
         if (action != null && nextShot === action) setNextShot(null)
         if (target !== store) return
 
-        val pos = store.indexOf(saved.last())
+        val pos = store.indexOf(store.file(job.file))
         refreshPages()
         if (pos >= 0) binding.thumbs.scrollToPosition(pos)
-        val processError = outcome?.processError
-        val flagged = outcome?.flagged ?: 0
-        when {
-            processError != null ->
-                toast("处理失败：$processError。已保留原图并标为失败页，可在「更多 → 待复核」重新处理或重拍")
-            flagged > 0 -> toast("有 $flagged 页需要复核，可在「更多 → 待复核」查看")
-            action is NextShot.Retake -> {
-                val verb = if (action.reprocess) "重新处理" else "重拍"
-                val old = action.pages.size
-                toast(
-                    when {
-                        saved.size == old && old == 1 -> "已${verb}第 ${action.number} 页"
-                        saved.size == old -> "已${verb}整组 $old 页（第 ${action.number} 页起）"
-                        saved.size > old -> "已${verb}，新照片输出 ${saved.size} 页，多出的 ${saved.size - old} 页已插在其后，请检查"
-                        else -> "已${verb}，新照片只输出 ${saved.size} 页，原组另 ${old - saved.size} 页已移除，可撤销恢复"
-                    }
-                )
-            }
-            action is NextShot.Insert -> toast("已插入 ${saved.size} 页（第 ${action.index + 1} 页起）")
+        when (action) {
+            is NextShot.Retake -> toast(
+                if (action.pages.size > 1) "已整组重拍 ${action.pages.size} 页（第 ${action.number} 页起），正在处理"
+                else "已重拍第 ${action.number} 页，正在处理"
+            )
+            is NextShot.Insert -> toast("已插到第 ${action.index + 1} 页，正在处理")
+            null -> Unit
         }
     }
 
-    /** 复核入口的"重新处理"：用失败页保存的原图，按当前单页/双页设置再处理一次，原位替换。 */
+    /** 后台处理完成一张（C-06）：刷新缩略图状态，有问题时提示。 */
+    private fun onProcessed(r: ProcessingQueue.Result) {
+        if (r.store !== store || r.stale) return
+        val job = r.job
+        if (job.reprocess && r.files.isNotEmpty()) {
+            lastShot = LastShot(r.store, job.captureId, job.revision, listOf(r.store.file(job.file)))
+        }
+        refreshPages()
+        val old = job.replaced.size
+        val made = r.files.size
+        when {
+            r.error != null ->
+                toast("处理失败：${r.error}。已保留原图并标为失败页，可在「更多 → 待复核」重新处理或重拍")
+            r.skipped && job.reprocess -> toast("重新处理时被判定为不需保存，已标为待复核")
+            r.skipped -> toast(if (old > 0) "新照片被判定为不需保存，已恢复原页面" else "这张被判定为不需保存（空白或误拍），已跳过")
+            r.flagged > 0 -> toast("有 ${r.flagged} 页需要复核，可在「更多 → 待复核」查看")
+            old > 0 && made > old -> toast("重拍的照片输出 $made 页，多出的 ${made - old} 页已插在其后，请检查")
+            old > 0 && made < old -> toast("重拍的照片只输出 $made 页，原组另 ${old - made} 页已移除，可撤销恢复")
+            job.reprocess -> toast("已重新处理，输出 $made 页")
+        }
+    }
+
+    /** 复核入口的"重新处理"：用失败页保存的原图，按当前单页/双页设置排队再处理一次，完成后原位替换。 */
     private fun retryPage(index: Int, page: File) {
-        if (!capturing.compareAndSet(false, true)) return toast("正在拍摄，请稍候再试")
-        if (detector.isRunning) setAuto(false)
+        if (store.isPending(page)) return toast("此页正在处理，请稍候")
         val target = store
         val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge, settings.splitAt)
-        val action = NextShot.Retake(target, listOf(page), index + 1, reprocess = true)
-        binding.statusText.text = "正在重新处理第 ${index + 1} 页…"
-        captureExecutor.execute {
-            val saved = mutableListOf<File>()
-            var failure: String? = null
-            var outcome: Outcome? = null
-            try {
-                val bmp = checkNotNull(BitmapFactory.decodeFile(page.absolutePath)) { "无法读取该页原图" }
-                outcome = processAndSave(target, bmp, options, action, saved)
-            } catch (t: Throwable) {
-                failure = t.message ?: t.javaClass.simpleName
-            }
-            runOnUiThread {
-                updateStatusIdle()
-                onCaptureDone(target, action, saved, failure, outcome)
-            }
-        }
+        // 重新处理沿用原组 ID、版本加一（BE-02 约定）
+        val prev = target.groups()[page.name]
+        val job = target.requeue(
+            page, prev?.captureId ?: UUID.randomUUID().toString(), (prev?.revision ?: -1L) + 1, options
+        ) ?: return toast("页面已变化，请重新打开待复核列表")
+        ProcessingQueue.submit(target, job)
+        refreshPages()
+        toast("已排队重新处理第 ${index + 1} 页")
     }
 
     private fun flash() {
@@ -564,31 +532,33 @@ class MainActivity : AppCompatActivity() {
         val marks = store.marks()
         adapter.submit(pages, marks.mapValues { it.value.status })
         val flagged = pages.count { marks[it.name]?.status.let { s -> s == PageStatus.REVIEW || s == PageStatus.FAILED } }
-        binding.pageCount.text =
-            "《${book.name}》${pages.size} 页" + if (flagged > 0) " · $flagged 页待复核" else ""
+        val pending = pages.count { marks[it.name]?.status.let { s -> s == PageStatus.QUEUED || s == PageStatus.PROCESSING } }
+        binding.pageCount.text = "《${book.name}》${pages.size} 页" +
+            (if (pending > 0) " · $pending 页处理中" else "") +
+            (if (flagged > 0) " · $flagged 页待复核" else "")
         if (scrollToEnd && pages.isNotEmpty()) binding.thumbs.scrollToPosition(pages.size - 1)
     }
 
-    /** 撤销最近一次拍摄（含重拍、插页）；没有记录时删除最后一页。 */
+    /** 撤销最近一次拍摄（含重拍、插页、重新处理，处理中也可撤销）；没有记录时删除最后一页。 */
     private fun undoLast() {
-        val shot = lastShot?.takeIf { it.store === store && it.files.any(File::exists) }
+        val shot = lastShot?.takeIf { it.store === store }
         lastShot = null
-        if (shot == null) {
+        val files = shot?.let { store.filesOf(it.captureId, it.revision) }.orEmpty()
+        if (shot == null || files.isEmpty()) {
             val last = store.pages().lastOrNull() ?: return toast("还没有页面")
             store.delete(last)
             refreshPages(scrollToEnd = true)
             toast("已删除最后一页")
             return
         }
-        val replaced = shot.replaced
-        if (replaced.isNotEmpty() && store.undoReplaceGroup(shot.files, replaced)) {
+        // 删除占位页会让排队中的任务失效，处理结果不会再写回
+        if (shot.replaced.isNotEmpty() && store.undoReplaceGroup(files, shot.replaced)) {
             refreshPages()
-            toast("已撤销重拍，恢复原页面")
+            toast("已撤销，恢复原页面")
         } else {
-            val gone = shot.files.filter(File::exists)
-            gone.forEach { store.delete(it) }
+            files.forEach { store.delete(it) }
             refreshPages()
-            toast("已撤销上一次拍摄（${gone.size} 页）")
+            toast("已撤销上一次拍摄（${files.size} 页）")
         }
     }
 
@@ -633,7 +603,8 @@ class MainActivity : AppCompatActivity() {
      * 新照片的两页按逻辑页顺序原位替换整组，组外页序不变。
      */
     private fun chooseRetake(index: Int, page: File) {
-        val group = store.groupOf(page)
+        if (store.isPending(page)) return toast("此页正在处理，请稍候")
+        val group = store.groupOf(page).filter { !store.isPending(it) }
         fun start(pages: List<File>) {
             if (detector.isRunning) setAuto(false)
             val first = pages.map { store.indexOf(it) }.filter { it >= 0 }.minOrNull() ?: index
@@ -798,6 +769,7 @@ class MainActivity : AppCompatActivity() {
         setNextShot(null)
         book = target
         books.setCurrent(target)
+        resumeQueue(target.pages)
         refreshPages(scrollToEnd = true)
     }
 
@@ -865,7 +837,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val problems = withContext(Dispatchers.IO) {
                 val marks = store.marks()
-                ExportCheck.problems(pages.map { pageInfo(it, marks[it.name]?.status == PageStatus.FAILED) })
+                ExportCheck.problems(pages.map { pageInfo(it, marks[it.name]?.status) })
             }
             if (problems.isEmpty()) {
                 pickFormat(pages, skipped = 0)
@@ -884,10 +856,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun pageInfo(f: File, failed: Boolean): ExportCheck.PageInfo {
+    private fun pageInfo(f: File, status: PageStatus?): ExportCheck.PageInfo {
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         if (f.exists()) BitmapFactory.decodeFile(f.absolutePath, opts)
-        return ExportCheck.PageInfo(f.exists(), f.length(), opts.outWidth, opts.outHeight, failed)
+        return ExportCheck.PageInfo(
+            f.exists(), f.length(), opts.outWidth, opts.outHeight,
+            failed = status == PageStatus.FAILED,
+            pending = status == PageStatus.QUEUED || status == PageStatus.PROCESSING
+        )
     }
 
     private var exportSkipped = 0
