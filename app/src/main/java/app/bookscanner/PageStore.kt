@@ -28,6 +28,7 @@ class PageStore(private val dir: File) {
     private val groupFile = File(dir, "groups.txt")
     private val queueFile = File(dir, "queue.txt")
     private val originalsFile = File(dir, "originals.txt")
+    private val correctionsFile = File(dir, "corrections.txt")
 
     init {
         dir.mkdirs()
@@ -226,6 +227,64 @@ class PageStore(private val dir: File) {
         if (!tmp.renameTo(originalsFile)) {
             originalsFile.delete()
             if (!tmp.renameTo(originalsFile)) error("无法保存原图记录")
+        }
+    }
+
+    // ------------------------------------------------------------ 确认校正（C-08）
+
+    @Synchronized
+    fun corrections(): Map<String, PageCorrections.Record> =
+        PageCorrections.parse(correctionsFile.takeIf { it.exists() }?.readText())
+
+    /** 该页是否是确认校正后的成品（不能再当作原始坐标预览，需先撤销才能重新校正）。 */
+    @Synchronized
+    fun isCorrected(page: File): Boolean = page.name in corrections()
+
+    /** 该拍摄下一个不冲突的版本号（重新处理、确认校正用）。 */
+    @Synchronized
+    fun nextRevision(captureId: String): Long =
+        PageCorrections.nextRevision(captureId, groups().values, originals().values, jobs().values)
+
+    /**
+     * 保存确认校正的结果：在同一锁内复核该页仍是打开预览时的版本（expected 与 stillValid），
+     * 再原位替换该页。原页改为备份，可用 [undoReplaceGroup] 撤销；原图及其记录不变。
+     * 过期（页面被重拍、删除、撤销、重新处理或已校正）时不替换，返回 null。
+     */
+    @Synchronized
+    fun applyCorrection(
+        page: File,
+        expected: CaptureGroups.Entry,
+        bmp: Bitmap,
+        stillValid: () -> Boolean,
+        quality: Int = 90
+    ): File? {
+        if (!PageCorrections.accepts(
+                expected, groups()[page.name], page.name in order(), isPending(page), isCorrected(page)
+            ) || !stillValid()
+        ) return null
+        val revision = nextRevision(expected.captureId)
+        purgeBackups()
+        val file = writeImage(bmp, quality)
+        writeOrder(PageOrder.replaceGroup(order(), listOf(page.name), listOf(file.name)))
+        page.renameTo(File(dir, BAK + page.name))
+        thumbFor(page).renameTo(File(dir, BAK + thumbFor(page).name))
+        // 原页的组键与状态保留（备份可被撤销恢复）；新页沿用拍摄与逻辑页序号，状态为正常
+        writeGroups(LinkedHashMap(groups()).apply { put(file.name, PageCorrections.entryFor(expected, revision)) })
+        writeCorrections(PageCorrections.put(corrections(), file.name, expected))
+        return file
+    }
+
+    private fun writeCorrections(records: Map<String, PageCorrections.Record>) {
+        val text = PageCorrections.serialize(records)
+        if (text.isEmpty()) {
+            correctionsFile.delete()
+            return
+        }
+        val tmp = File(dir, "corrections.txt.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(correctionsFile)) {
+            correctionsFile.delete()
+            if (!tmp.renameTo(correctionsFile)) error("无法保存校正记录")
         }
     }
 
@@ -453,6 +512,9 @@ class PageStore(private val dir: File) {
         val g = groups()
         val liveGroups = g.filterKeys { File(dir, it).exists() }
         if (liveGroups.size != g.size) writeGroups(liveGroups)
+        val c = corrections()
+        val liveCorrections = c.filterKeys { File(dir, it).exists() }
+        if (liveCorrections.size != c.size) writeCorrections(liveCorrections)
         pruneOriginals()
     }
 
@@ -540,6 +602,8 @@ class PageStore(private val dir: File) {
         }
         val g = groups()
         if (names.any { it in g }) writeGroups(CaptureGroups.remove(g, names))
+        val c = corrections()
+        if (names.any { it in c }) writeCorrections(c.filterKeys { it !in names })
     }
 
     private fun writeGroups(groups: Map<String, CaptureGroups.Entry>) {
