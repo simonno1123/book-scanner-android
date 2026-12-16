@@ -12,7 +12,7 @@ Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始�
 | BE-01b | 在 `processing/DefaultPageProcessor` 中改用 SplitPlanner（使用 `options.splitAt`） | 完成 | PR #8 · codex/backend-processor-split · 按当前分割位置和页序裁切，异常比例回退到中线 |
 | BE-02 | 拍摄分组 captureId / revision、每页处理状态与结果通道（queued/processing/ready/review/failed） | 完成 | PR #10 · codex/backend-capture-results · 接口见 OFFLINE_SCAN.md |
 | BE-03 | P1 成像：边界、模糊、反光、遮挡检测；透视校正与展平 | 完成 | PR #12 · 离线检测、透视与曲边网格后端，未默认启用；模型评估与真机待测项见 OFFLINE_SCAN.md |
-| BE-03b | 原图保留后联调质量标记与确认校正，实测误报、裁字率、延迟及内存 | 等待（PR #17 后端合入后待 Claude 接确认界面与保存、真机验收） | PR #17 · 逐页质量标记、OriginalCorrection，保留手动分割，不自动裁切 |
+| BE-03b | 原图保留后联调质量标记与确认校正，实测误报、裁字率、延迟及内存 | 等待（确认界面与保存已由 C-08 接入，待真机验收） | PR #17 · 逐页质量标记、OriginalCorrection，保留手动分割，不自动裁切 |
 | BE-04 | P2 离线中文 OCR 与可搜索 PDF 文字层 | 完成 | PR #14 · 单次选择随包中文识别，默认关闭，禁止联网回退。飞行模式与识别精度待真机验收 |
 
 ## Claude · Android 前端、存储、导出、发布
@@ -27,7 +27,7 @@ Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始�
 | C-05 | 双页成组重拍 | 完成 | PR #13 · claude/group-retake · 组键存 `groups.txt`（文件名、captureId、revision、逻辑页序号）；重拍同组页可选「整组重拍」，新照片两页按逻辑页 ID 原位替换，组外页序不变；输出页数不同时多插少移；一次撤销恢复整组；重新处理沿用 captureId、版本加一 |
 | C-06 | 接入 BE-02 的处理状态到缩略图与导出 | 完成 | PR #15 · claude/background-queue · 先存原图为占位页（queued）再后台串行处理（processing），落盘前核对 key 与版本、过期丢弃；重启恢复未完成任务；缩略图显示「处理中」，导出前提示未完成页 |
 | C-07 | 原图保留（BE-03b 前置）：处理后独立留存正向原图，按拍摄组与版本取回原图及当次分割参数 | 完成 | PR #16 · claude/keep-originals · 原图存 `o_<captureId>.jpg`、记录存 `originals.txt`；`PageStore.original(captureId, revision)` / `originalOf(page)` 只读查询；重新处理不改写原图；页删除、备份清除、撤销重拍后不再引用的原图自动清理；旧页返回 null。应 #15 中 Codex 的请求 |
-| C-08 | 复核页校正预览、明确确认及可撤销保存 | 待办 | 接 PR #17 OriginalCorrection，提交复核版本，保留原图与逻辑页序号；见 OFFLINE_SCAN.md BE-03b |
+| C-08 | 复核页校正预览、明确确认及可撤销保存 | 完成 | PR #19 · claude/review-correction · 「待复核 → 校正边界」预览建议框、拖四角与上下边中点、确认后才调用 `OriginalCorrection.render`；`PageStore.applyCorrection` 锁内复核版本后原位替换（同 captureId 与逻辑页序号、新版本），原页备份可撤销，原图不改写；已校正页记入 `corrections.txt`，需撤销后才能再校正。真机待测 |
 
 ## 需要负责人（simonno1123）
 

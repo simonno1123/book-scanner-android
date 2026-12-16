@@ -17,6 +17,8 @@ import android.view.Surface
 import android.view.View
 import android.view.WindowManager
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.ImageView
 import android.widget.PopupMenu
 import android.widget.SeekBar
@@ -43,7 +45,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import app.bookscanner.databinding.ActivityMainBinding
 import app.bookscanner.databinding.DialogSettingsBinding
+import app.bookscanner.ui.FrameEditView
+import app.bookscanner.backend.PaperFrame
+import app.bookscanner.processing.OriginalCorrection
 import app.bookscanner.processing.PageAction
+import app.bookscanner.processing.PageImaging
 import app.bookscanner.processing.PageStatus
 import app.bookscanner.processing.ProcessOptions
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -452,12 +458,14 @@ class MainActivity : AppCompatActivity() {
     /** 复核入口的"重新处理"：用失败页保存的原图，按当前单页/双页设置排队再处理一次，完成后原位替换。 */
     private fun retryPage(index: Int, page: File) {
         if (store.isPending(page)) return toast("此页正在处理，请稍候")
+        if (store.isCorrected(page)) return toast("此页已校正，如需重新处理请先撤销校正")
         val target = store
         val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge, settings.splitAt)
-        // 重新处理沿用原组 ID、版本加一（BE-02 约定）
+        // 重新处理沿用原组 ID、版本取该拍摄用过的最大版本加一（BE-02 约定；不与同组另一页或校正版本冲突）
         val prev = target.groups()[page.name]
         val job = target.requeue(
-            page, prev?.captureId ?: UUID.randomUUID().toString(), (prev?.revision ?: -1L) + 1, options
+            page, prev?.captureId ?: UUID.randomUUID().toString(),
+            prev?.let { target.nextRevision(it.captureId) } ?: 0L, options
         ) ?: return toast("页面已变化，请重新打开待复核列表")
         ProcessingQueue.submit(target, job)
         refreshPages()
@@ -694,6 +702,7 @@ class MainActivity : AppCompatActivity() {
                 PageAction.RETAKE -> { -> chooseRetake(item.index, page) }
             }
         }
+        choices += "校正边界（预览后确认）" to { -> startCorrection(item.index, page) }
         if (item.status == PageStatus.REVIEW) {
             choices += "确认无误，清除标记" to { ->
                 store.mark(mapOf(page.name to null))
@@ -707,6 +716,159 @@ class MainActivity : AppCompatActivity() {
             .setItems(choices.map { it.first }.toTypedArray()) { _, which -> choices[which].second() }
             .setNegativeButton("返回") { _, _ -> showReview() }
             .show()
+    }
+
+    // ---------------------------------------------------------------- 确认校正（C-08）
+
+    /** 打开校正预览前准备好的数据；error 不为 null 时不能校正。preview 由界面回收。 */
+    private class CorrectionDraft(
+        val correction: OriginalCorrection? = null,
+        val expected: CaptureGroups.Entry? = null,
+        val maxEdge: Int = 0,
+        val preview: Bitmap? = null,
+        val suggestion: PaperFrame? = null,
+        val error: String? = null
+    )
+
+    /**
+     * 复核页的确认校正：后台绑定该页与原图、解码预览并取建议边界，
+     * 用户核对或调整后明确确认，才从原图重新取出该页并校正，原位替换（可撤销）。
+     */
+    private fun startCorrection(index: Int, page: File) {
+        val target = store
+        if (target.isPending(page)) return toast("此页正在处理，请稍候")
+        if (target.isCorrected(page)) return toast("此页已校正。如需重新调整，请先点「撤销」恢复校正前的页面")
+        lifecycleScope.launch {
+            val draft = withContext(Dispatchers.IO) { prepareCorrection(target, page) }
+            if (isDestroyed || target !== store) {
+                draft.preview?.recycle()
+                return@launch
+            }
+            if (draft.error != null) {
+                draft.preview?.recycle()
+                toast(draft.error)
+                return@launch
+            }
+            showCorrection(index, page, target, draft)
+        }
+    }
+
+    private fun prepareCorrection(target: PageStore, page: File): CorrectionDraft {
+        val expected = target.groups()[page.name]
+        val original = target.originalOf(page)
+        if (expected == null || original == null) {
+            return CorrectionDraft(error = "此页没有原图（旧版页面或原图已清理），无法恢复裁切前的内容，可以重拍此页")
+        }
+        val correction = OriginalCorrection.open(target, page)
+            ?: return CorrectionDraft(error = "页面已变化或正在处理，请稍后重新打开待复核列表")
+        val preview = decodePreview(page) ?: return CorrectionDraft(error = "无法读取此页图片")
+        val suggestion = try {
+            PageImaging.inspect(preview).frame
+        } catch (_: Exception) {
+            null
+        }
+        return CorrectionDraft(correction, expected, original.options.maxEdge, preview, suggestion)
+    }
+
+    /** 解码该页成品作预览（长边不超过 1600，软件位图）。 */
+    private fun decodePreview(page: File): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(page.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
+        return BitmapFactory.decodeFile(page.absolutePath, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        })
+    }
+
+    private fun showCorrection(index: Int, page: File, target: PageStore, draft: CorrectionDraft) {
+        val preview = draft.preview ?: return
+        val pad = (16 * resources.displayMetrics.density).roundToInt()
+        val hint = TextView(this).apply {
+            text = if (draft.suggestion != null) "黄框为自动建议的页面边界，请核对。拖动四角对准纸张四角，拖动上下边中点贴合弯曲的页边。确认后才会校正，可撤销。"
+            else "未能自动找到页面边界，请拖动四角对准纸张四角，拖动上下边中点贴合弯曲的页边。确认后才会校正，可撤销。"
+            setPadding(pad, pad / 2, pad, pad / 2)
+        }
+        val editor = FrameEditView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.55f).roundToInt()
+            )
+            setPage(preview, draft.suggestion)
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(hint)
+            addView(editor)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("校正第 ${index + 1} 页")
+            .setView(content)
+            .setPositiveButton("确认校正") { _, _ ->
+                val frame = editor.frame
+                if (frame == null) toast("边界无效（四角交叉或过窄），未校正")
+                else applyCorrection(index, page, target, draft, frame)
+            }
+            .setNegativeButton("取消", null)
+            .create()
+        // 预览图只在对话框里用：确认时边界已取出，校正从原图重新解码，关闭即可回收
+        dialog.setOnDismissListener { preview.recycle() }
+        dialog.show()
+        val ok = dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+        ok.isEnabled = editor.frame != null
+        editor.onFrameChanged = { f -> ok.isEnabled = f != null }
+    }
+
+    private fun applyCorrection(index: Int, page: File, target: PageStore, draft: CorrectionDraft, frame: PaperFrame) {
+        val correction = draft.correction ?: return
+        val expected = draft.expected ?: return
+        toast("正在校正第 ${index + 1} 页…")
+        lifecycleScope.launch {
+            val result: Pair<File?, String?> = withContext(Dispatchers.IO) {
+                val rt = Runtime.getRuntime()
+                val budget = PageCorrections.budget(rt.maxMemory(), rt.totalMemory() - rt.freeMemory())
+                val out = try {
+                    correction.render(frame, budget)
+                } catch (e: Exception) {
+                    return@withContext null to "校正失败（${e.message ?: e.javaClass.simpleName}），已保留原页待复核"
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
+                if (out == null) {
+                    return@withContext null to (
+                        if (!correction.isCurrent()) "页面在校正期间已变化，结果已丢弃"
+                        else "无法校正（内存不足或边界无效），已保留原页待复核，可重拍此页"
+                        )
+                }
+                var scaled: Bitmap = out
+                try {
+                    val (w, h) = PageCorrections.scaledSize(out.width, out.height, draft.maxEdge)
+                    if (w != out.width || h != out.height) scaled = Bitmap.createScaledBitmap(out, w, h, true)
+                    val file = target.applyCorrection(page, expected, scaled, { correction.isCurrent() })
+                    file to (if (file == null) "页面在校正期间已变化，结果已丢弃" else null)
+                } catch (e: Exception) {
+                    null to "保存校正结果失败（${e.message ?: e.javaClass.simpleName}），已保留原页"
+                } finally {
+                    if (scaled !== out) scaled.recycle()
+                    out.recycle()
+                }
+            }
+            if (isDestroyed) return@launch
+            val file = result.first
+            if (file == null) {
+                toast(result.second ?: "未校正")
+                return@launch
+            }
+            val revision = target.groups()[file.name]?.revision
+            if (revision != null) lastShot = LastShot(target, expected.captureId, revision, listOf(page))
+            if (target === store) {
+                refreshPages()
+                val pos = store.indexOf(file)
+                if (pos >= 0) binding.thumbs.scrollToPosition(pos)
+            }
+            toast("已校正第 ${index + 1} 页。不满意可点「撤销」恢复原页")
+        }
     }
 
     // ---------------------------------------------------------------- 单页 / 双页与分割线
