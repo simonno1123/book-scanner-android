@@ -53,6 +53,9 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.apache.pdfbox:pdfbox:2.0.32")
+    // Bundled Chinese model. Do not substitute a Play Services download.
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
     val camerax = "1.4.1"
 
     implementation("androidx.core:core-ktx:1.15.0")
@@ -68,4 +71,25 @@ dependencies {
     implementation("androidx.camera:camera-camera2:$camerax")
     implementation("androidx.camera:camera-lifecycle:$camerax")
     implementation("androidx.camera:camera-view:$camerax")
+}
+
+// Inspect the packaged manifest after dependency merging, before CI publishes it.
+val sdkRoot = androidComponents.sdkComponents.sdkDirectory
+val toolsVersion = android.buildToolsVersion
+val releaseFolder = layout.buildDirectory.dir("outputs/apk/release")
+tasks.matching { it.name == "assembleRelease" }.configureEach {
+    doLast {
+        val binary = if (System.getProperty("os.name").startsWith("Windows")) "aapt.exe" else "aapt"
+        val aapt = sdkRoot.get().file("build-tools/$toolsVersion/$binary").asFile
+        val apks = releaseFolder.get().asFile.listFiles { f -> f.extension == "apk" }.orEmpty()
+        check(apks.isNotEmpty()) { "Missing release APK" }
+        for (apk in apks) {
+            val process = ProcessBuilder(aapt.path, "dump", "permissions", apk.path)
+                .redirectErrorStream(true).start()
+            val permissions = process.inputStream.bufferedReader().use { it.readText() }
+            check(process.waitFor() == 0 && "android.permission.CAMERA" in permissions)
+            check("android.permission.INTERNET" !in permissions) { "Unexpected network access" }
+            println("Offline APK verified: CAMERA present, INTERNET absent")
+        }
+    }
 }

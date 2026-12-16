@@ -1,6 +1,10 @@
 package app.bookscanner
 
 import android.graphics.BitmapFactory
+import app.bookscanner.backend.OcrLine
+import app.bookscanner.backend.PdfTextLayer
+import app.bookscanner.processing.OfflineChineseOcr
+import java.io.InputStream
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.OutputStream
@@ -20,10 +24,34 @@ object Exporter {
     private const val PAGE_WIDTH_PT = 595f
 
     fun writePdf(pages: List<File>, out: OutputStream, progress: (Int) -> Unit) {
+        writePages(pages, out, progress, ::dimensions, null)
+    }
+
+    /** Return the number of image-only pages where recognition found no text. */
+    fun writeSearchablePdf(pages: List<File>, out: OutputStream, progress: (Int) -> Unit): Int {
+        val reader = try {
+            OfflineChineseOcr()
+        } catch (e: Exception) {
+            throw IllegalStateException("无法启动离线识别，请重试或选择普通 PDF", e)
+        }
+        return reader.use { writePages(pages, out, progress, ::dimensions, it::read) }
+    }
+
+    private fun dimensions(input: InputStream): Pair<Int, Int> {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeStream(input, null, opts)
+        return opts.outWidth to opts.outHeight
+    }
+
+    internal fun writePages(
+        pages: List<File>, out: OutputStream, progress: (Int) -> Unit,
+        bounds: (InputStream) -> Pair<Int, Int>,
+        recognize: ((InputStream, Int, Int) -> List<OcrLine>)?
+    ): Int {
+        var emptyPages = 0
         val os = CountingStream(out.buffered(1 shl 16))
         val n = pages.size
-        val totalObjects = 2 + 3 * n           // 1=Catalog 2=Pages，每页 3 个对象
-        val offsets = LongArray(totalObjects + 1)
+        val offsets = MutableList(3 + 3 * n) { 0L }
 
         fun ascii(s: String) = os.write(s.toByteArray(Charsets.US_ASCII))
 
@@ -36,36 +64,47 @@ object Exporter {
             val imgObj = pageObj + 1
             val cntObj = pageObj + 2
 
-            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(file.absolutePath, opts)
-            val w = opts.outWidth.coerceAtLeast(1)
-            val h = opts.outHeight.coerceAtLeast(1)
-            val pw = PAGE_WIDTH_PT
-            val ph = PAGE_WIDTH_PT * h / w
-            val pwS = fmt(pw)
-            val phS = fmt(ph)
+            // Use one file descriptor for bounds, OCR and JPEG, even after a rename.
+            file.inputStream().use { input ->
+                val (w, h) = bounds(input)
+                check(w > 0 && h > 0) { "第 ${i + 1} 页无法读取" }
+                val pwS = fmt(PAGE_WIDTH_PT)
+                val phS = fmt(PAGE_WIDTH_PT * h / w)
+                val layer = if (recognize == null) null else try {
+                    input.channel.position(0)
+                    val lines = recognize(input, w, h)
+                    if (lines.isEmpty()) emptyPages++
+                    PdfTextLayer.build(lines, w, h, pwS.toDouble(), phS.toDouble()) { body ->
+                        val id = offsets.size
+                        offsets.add(os.count)
+                        ascii("$id 0 obj\n$body\nendobj\n")
+                        id
+                    }
+                } catch (e: Exception) {
+                    throw IllegalStateException("第 ${i + 1} 页离线识别失败，请重试或选择普通 PDF", e)
+                }
 
-            // 图片对象
-            val len = file.length()
-            offsets[imgObj] = os.count
-            ascii(
-                "$imgObj 0 obj\n<< /Type /XObject /Subtype /Image /Width $w /Height $h " +
-                    "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length $len >>\nstream\n"
-            )
-            file.inputStream().use { it.copyTo(os, 1 shl 16) }
-            ascii("\nendstream\nendobj\n")
+                input.channel.position(0)
+                val len = input.channel.size()
+                offsets[imgObj] = os.count
+                ascii(
+                    "$imgObj 0 obj\n<< /Type /XObject /Subtype /Image /Width $w /Height $h " +
+                        "/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length $len >>\nstream\n"
+                )
+                check(input.copyTo(os, 1 shl 16) == len) { "第 ${i + 1} 页长度变化" }
+                ascii("\nendstream\nendobj\n")
 
-            // 内容流：把图片铺满整页
-            val content = "q\n$pwS 0 0 $phS 0 0 cm\n/Im0 Do\nQ\n"
-            offsets[cntObj] = os.count
-            ascii("$cntObj 0 obj\n<< /Length ${content.length} >>\nstream\n$content\nendstream\nendobj\n")
+                val content = "q\n$pwS 0 0 $phS 0 0 cm\n/Im0 Do\nQ\n" + layer?.commands.orEmpty()
+                offsets[cntObj] = os.count
+                ascii("$cntObj 0 obj\n<< /Length ${content.length} >>\nstream\n$content\nendstream\nendobj\n")
 
-            // 页面对象
-            offsets[pageObj] = os.count
-            ascii(
-                "$pageObj 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pwS $phS] " +
-                    "/Resources << /XObject << /Im0 $imgObj 0 R >> >> /Contents $cntObj 0 R >>\nendobj\n"
-            )
+                offsets[pageObj] = os.count
+                ascii(
+                    "$pageObj 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pwS $phS] " +
+                        "/Resources << /XObject << /Im0 $imgObj 0 R >> ${layer?.resources.orEmpty()} >> " +
+                        "/Contents $cntObj 0 R >>\nendobj\n"
+                )
+            }
             kids.append(pageObj).append(" 0 R ")
             progress(i + 1)
         }
@@ -75,6 +114,7 @@ object Exporter {
         offsets[1] = os.count
         ascii("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n")
 
+        val totalObjects = offsets.lastIndex
         val xref = os.count
         val sb = StringBuilder()
         sb.append("xref\n0 ").append(totalObjects + 1).append('\n')
@@ -86,6 +126,7 @@ object Exporter {
         sb.append("startxref\n").append(xref).append("\n%%EOF\n")
         ascii(sb.toString())
         os.flush()
+        return emptyPages
     }
 
     fun writeZip(pages: List<File>, out: OutputStream, progress: (Int) -> Unit) {
