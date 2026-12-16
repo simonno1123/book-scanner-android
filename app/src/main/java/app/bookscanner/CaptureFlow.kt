@@ -23,13 +23,16 @@ object CaptureFlow {
      * @param outputs 处理器实际输出并已保存的页数（不得为 0：空列表表示跳过，不走这里）
      * @param error 处理器异常信息；非 null 表示处理失败
      */
-    fun settle(key: CaptureKey, outputs: Int, error: String?): CaptureSnapshot {
+    fun settle(
+        key: CaptureKey, outputs: Int, error: String?,
+        quality: List<PageOutcome> = emptyList()
+    ): CaptureSnapshot {
         val results = CaptureResults(key)
         var snap = checkNotNull(results.start(key)) { "拍摄组状态异常" }
         key.pageIds.forEachIndexed { i, id ->
             val outcome = when {
                 error != null -> PageOutcome.Failed("处理失败：$error")
-                i < outputs -> PageOutcome.Ready
+                i < outputs -> quality.getOrNull(i) ?: PageOutcome.Ready
                 else -> PageOutcome.Failed("处理器少输出了一页，请重拍")
             }
             snap = results.finish(key, id, outcome) ?: snap
