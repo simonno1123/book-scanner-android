@@ -33,6 +33,7 @@ Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始�
 
 | 事项 | 说明 |
 |---|---|
-| 固定签名 | 在仓库 Settings → Secrets and variables → Actions 添加 `SIGNING_KEYSTORE_BASE64`、`SIGNING_STORE_PASSWORD`。未添加前每个版本升级需先卸载（会清空已扫页面，请先导出） |
 | 开启 Codex 召唤 | 在 Codex 设置里为本仓库接入 Codex cloud 并打开 Code review，PR 留言 `@codex` 才会生效 |
 | 真机验收 | OFFLINE_SCAN.md「端到端验收」需在真机上完成（飞行模式、连续 100 页等）。C-08 接入后按 BE-03b 分组记录误报率、裁字率、检测与校正耗时及峰值 PSS |
+
+已完成的负责人事项：固定签名（2026-12-16 配置，v1.1.93 起使用固定签名，此后升级可直接覆盖安装）。
