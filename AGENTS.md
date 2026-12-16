@@ -62,6 +62,7 @@ interface PageProcessor {
 - 每页处理状态：同目录 `status.txt`，一行 `文件名<TAB>状态<TAB>原因`，状态为 `PageStatus` 小写，只记 review / failed 等非 ready 页（无记录即 ready）。由 `PageMarks` 解析。
 - 拍摄组：同目录 `groups.txt`，一行 `文件名<TAB>captureId<TAB>revision<TAB>逻辑页序号`（序号按处理器输出顺序，1 起），由 `CaptureGroups` 解析；无记录的页按单页处理。
 - 后台处理队列（C-06）：同目录 `queue.txt`，一行一个任务 `占位页文件名<TAB>captureId<TAB>revision<TAB>双页<TAB>右页优先<TAB>长边上限<TAB>分割比例<TAB>重新处理<TAB>被替换页(|分隔)`，由 `CaptureQueue` 解析。拍照后先把正向原图存为占位页（状态 queued），`ProcessingQueue` 在后台串行处理；成品先暂存为 `stage_` 文件，提交前复核任务仍有效（占位页在页序中且版本一致），再原位替换占位页。重启后未完成任务用更高版本重新排队。
+- 原图留存（C-07）：同目录 `o_<captureId>.jpg`，记录 `originals.txt` 一行一个版本 `captureId<TAB>revision<TAB>原图文件名<TAB>双页<TAB>右页优先<TAB>长边上限<TAB>分割比例<TAB>已分割`，由 `CaptureOriginals` 解析；通过 `PageStore.original` / `originalOf` 只读查询，不再被 `groups.txt` 引用时自动清理。
 - 重拍（含整组重拍）时原页改名为 `bak_` 前缀备份，仅用于"撤销"，下一次重拍时清除；新页编号不与备份重复。
 - 由 `BookStore` 与 `PageStore` 管理，其他模块不要直接读写这些目录。
 

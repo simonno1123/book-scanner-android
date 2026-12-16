@@ -61,6 +61,20 @@
 - 当前适用于深色桌面、亮纸、轻度弯曲。中央分块检测高光和暗块，利用相邻亮度差与二阶差分估计模糊。白底满幅、插图、边缘遮挡、阴影、复杂书脊和无纹理页可能误判或漏检。默认拍照路径未启用自动裁切或自动标记。C-06 保存原图后再联调。
 - JVM 合成样张覆盖矩形、曲边、梯形、局部高光、暗块、软硬边缘、书脊歧义、像素插值与预算。尚无 Android 实测。真机用同一组模拟样张分别记录预览、校正的中位与 P95 耗时、峰值 PSS、误报和裁掉正文的页数占比。与 UVDoc 比较前需另核对移动端运行库授权与兼容性。
 
+### C-07 原图保留（BE-03b 前置）
+
+由 `PageStore` 管理，后端只读，不直接读写书目录。
+
+- **留存时机**。普通拍摄处理成功提交后，占位原图（正向、未缩放、JPEG 质量 95）改名为 `o_<captureId>.jpg`；处理器抛错时页本身就是原图，另复制一份。处理器返回空列表（跳过）不留存。过期任务（撤销、删除、重拍后）结果丢弃，不登记原图。仍在排队或处理中的拍摄还没有原图记录。
+- **记录**。`originals.txt` 一行一个版本：`captureId<TAB>revision<TAB>原图文件名<TAB>双页<TAB>右页优先<TAB>长边上限<TAB>分割比例<TAB>已分割`，由 `CaptureOriginals` 解析。一个 captureId 只有一份原图文件。
+- **查询**。`PageStore.original(captureId, revision): PageStore.Original?`，`PageStore.originalOf(page: File): PageStore.Original?`（按 `groups.txt` 中该页当前的 captureId、revision）。`Original(file, captureId, revision, options: ProcessOptions, derived: Boolean)`。`file` 只读，不得改写、移动或删除；解码出的位图由调用方回收。
+- **还原同一页**。`derived = true` 时，该版本的页是用 `options`（`splitSpread`、`rightFirst`、`splitAt`、`maxEdge`）从原图处理得到的，页在组内的逻辑页序号取 `groups()[page.name].slot`（1 起，按处理器输出顺序，右页优先时 1 是右页）。用 `SplitPlanner.plan(原图宽, 原图高, splitAt 或 null, rightFirst)[slot-1]` 即得该页在原图中的区域。`derived = false` 表示处理失败，页本身就是未分割原图，`options` 只是当时尝试的设置。
+- **重新处理**。复核入口的重新处理沿用 captureId、版本加一，不改写原图。上一版本已分割时，新版本沿用原来的分割参数（重新处理只针对这一页，原图到该页的映射不变）；上一版本是失败页且这次处理成功时，新版本记录这次的参数并标为已分割；再次失败或被跳过时原样沿用上一版本。撤销重新处理后恢复的页仍可按其版本查到原图。注意：重新处理的输入仍是该页本身，不是原图。
+- **重启**。中断的任务以更高版本重新排队，完成后按新版本登记；旧版本没有记录。
+- **清理**。原图随引用它的页存在：同组页全部删除、重拍备份被清除、撤销重拍时新拍摄的页被删除后，不再被 `groups.txt` 引用的原图及记录一并删除；没有记录的 `o_` 文件（如断电残留）也会清除。撤销重拍前，被替换页的原图保留。
+- **旧页**。C-07 之前拍摄的页、导入的旧版页、以及旧版失败页没有原图，查询返回 null。确认校正此时应退回使用当前页图像，或提示"此页没有原图，可重拍"，不得宣称能恢复裁切前内容。
+- **空间**。每拍一张多占一份原图（约 4000×3000、质量 95，估约 5 MB）。存储空间提示（C-01）已计入。导出不包含原图。
+
 ### BE-04 可搜索 PDF（PR #14）
 
 **选型记录（2026-12-15）**。对比 [PaddleOCR Android 示例](https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/inference_deployment/cross_platform/android_deployment.en.md) 的运行库、检测和识别模型组合，与 [ML Kit Android 文档](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) 的随包中文库。本次使用 `com.google.mlkit:text-recognition-chinese:16.0.1`，库要求 API 23，项目 minSdk 24。官方估算每种文字每种架构约增加 4 MB，实际 APK 增量另测。未引入 Play Services 下载版。PP-OCR 的具体移动权重授权、包体、最低系统和设备性能未逐项核实，保留为后续比较对象。
@@ -90,4 +104,4 @@ PR #1 的 process 只返回 List<Bitmap>，空列表表示跳过，异常表示�
 
 ## 当前交接
 
-BE-01、BE-01b、BE-02 已合入。C-04 已接入：拍照回调中用 CaptureResults 归并每页状态并写入 `status.txt`，处理器抛错时原图存为失败页；复核入口与导出检查读取该状态。C-05 已接入：每次拍摄的组键按逻辑页写入 `groups.txt`，同组页可整组重拍，按逻辑页 ID 原位替换并可一次撤销；重新处理复用 captureId、revision 加一。C-06 已接入：拍照后先把原图存为占位页（queued）并写入 `queue.txt`，后台单线程串行处理（processing），成品暂存后在提交时复核占位页和版本，过期结果丢弃；处理器抛错保留原图为失败页，空列表撤销占位页（重拍时恢复原页）；打开书时恢复未完成任务（版本加一），停在处理中却无任务的页标为失败；导出前提示仍在处理的页。处理完成后占位原图不保留（重新处理的原页留作撤销备份），BE-03b 所需的"原图保留"尚未实现。
+BE-01、BE-01b、BE-02 已合入。C-04 已接入：拍照回调中用 CaptureResults 归并每页状态并写入 `status.txt`，处理器抛错时原图存为失败页；复核入口与导出检查读取该状态。C-05 已接入：每次拍摄的组键按逻辑页写入 `groups.txt`，同组页可整组重拍，按逻辑页 ID 原位替换并可一次撤销；重新处理复用 captureId、revision 加一。C-06 已接入：拍照后先把原图存为占位页（queued）并写入 `queue.txt`，后台单线程串行处理（processing），成品暂存后在提交时复核占位页和版本，过期结果丢弃；处理器抛错保留原图为失败页，空列表撤销占位页（重拍时恢复原页）；打开书时恢复未完成任务（版本加一），停在处理中却无任务的页标为失败；导出前提示仍在处理的页。C-07 已接入：处理完成或失败后留存正向原图（`o_<captureId>.jpg`、`originals.txt`），可用 `PageStore.original` / `originalOf` 按拍摄组和版本取回原图及当次分割参数，接口见上文「C-07 原图保留」。BE-03b 可据此联调确认校正。

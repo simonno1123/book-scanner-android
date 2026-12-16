@@ -17,6 +17,9 @@ import kotlin.math.max
  * 页序由 order.txt 显式记录（见 [PageOrder]），因此可以插页、重拍替换、调整顺序。
  * 文件名编号只保证唯一，不代表页序。写入顺序：先写图片，再原子替换清单。
  * 旧版数据没有清单，按文件名排序，与原来的行为一致。
+ *
+ * 每次拍摄的正向原图在处理后另存为 o_<captureId>.jpg（C-07，见 [CaptureOriginals]），
+ * 供确认校正时按拍摄组与版本还原同一页（[original] / [originalOf]）。
  */
 class PageStore(private val dir: File) {
 
@@ -24,6 +27,7 @@ class PageStore(private val dir: File) {
     private val statusFile = File(dir, "status.txt")
     private val groupFile = File(dir, "groups.txt")
     private val queueFile = File(dir, "queue.txt")
+    private val originalsFile = File(dir, "originals.txt")
 
     init {
         dir.mkdirs()
@@ -111,6 +115,7 @@ class PageStore(private val dir: File) {
         writeOrder(PageOrder.replaceGroup(order(), replacements.map { it.name }, restored.map { it.name }))
         replacements.forEach { deleteFiles(it) }
         clearRecords(replacements.map { it.name })
+        pruneOriginals()
         return true
     }
 
@@ -129,6 +134,99 @@ class PageStore(private val dir: File) {
     fun recordGroup(key: CaptureKey, ids: Map<String, String>) {
         if (ids.isEmpty()) return
         writeGroups(CaptureGroups.record(groups(), key, ids))
+    }
+
+    // ------------------------------------------------------------ 原图保留（C-07）
+
+    /**
+     * 一次拍摄某一版本的正向原图及还原参数（见 [CaptureOriginals]）。只读：调用方不得改写或删除 [file]。
+     * [derived] 为 true 时，该版本的页是用 [options] 从原图处理得到的，页在组内的逻辑页序号见 [groups]；
+     * 为 false 时处理失败，页本身就是原图。
+     */
+    data class Original(
+        val file: File,
+        val captureId: String,
+        val revision: Long,
+        val options: ProcessOptions,
+        val derived: Boolean
+    )
+
+    /** 按拍摄组与版本取回原图；没有原图（旧数据、仍在排队/处理中、已清理）时返回 null。 */
+    @Synchronized
+    fun original(captureId: String, revision: Long): Original? {
+        val r = CaptureOriginals.find(originals(), captureId, revision) ?: return null
+        val f = File(dir, r.file)
+        if (!f.exists()) return null
+        return Original(f, r.captureId, r.revision, r.options, r.derived)
+    }
+
+    /** 某一页当前版本的原图（按 groups.txt 中该页的 captureId 与 revision 查找）；没有时返回 null。 */
+    @Synchronized
+    fun originalOf(page: File): Original? {
+        if (page.name !in order()) return null
+        val g = groups()[page.name] ?: return null
+        return original(g.captureId, g.revision)
+    }
+
+    private fun originals(): Map<String, CaptureOriginals.Record> =
+        CaptureOriginals.parse(originalsFile.takeIf { it.exists() }?.readText())
+
+    /**
+     * 把普通拍摄的原图留存为 o_<captureId>.jpg 并登记本版本。source 被移走（move = true）或复制。
+     * 同一拍摄已有原图时不覆盖。留存失败只影响确认校正，不影响已提交的页面。
+     */
+    private fun keepOriginal(job: CaptureQueue.Job, source: File, move: Boolean, processed: Boolean) {
+        val records = originals()
+        val name = CaptureOriginals.fileOf(records, job.captureId) ?: CaptureOriginals.fileName(job.captureId)
+        val target = File(dir, name)
+        try {
+            if (!target.exists()) {
+                if (move) {
+                    check(source.renameTo(target))
+                } else {
+                    val tmp = File(dir, "$name.tmp")
+                    source.copyTo(tmp, overwrite = true)
+                    check(tmp.renameTo(target))
+                }
+            }
+        } catch (t: Throwable) {
+            File(dir, "$name.tmp").delete()
+            if (move) source.delete()
+            return
+        }
+        if (move) source.delete()
+        writeOriginals(CaptureOriginals.put(records, CaptureOriginals.forCapture(job, name, processed)))
+    }
+
+    /** 重新处理结束：新版本沿用同一份原图（不改写原图）。 */
+    private fun carryOriginal(job: CaptureQueue.Job, processed: Boolean) {
+        val records = originals()
+        val r = CaptureOriginals.forReprocess(records, job, processed) ?: return
+        writeOriginals(CaptureOriginals.put(records, r))
+    }
+
+    /** 清掉不再被任何页（含可撤销的备份页）引用的原图及其记录。 */
+    private fun pruneOriginals() {
+        val records = originals()
+        val live = CaptureOriginals.prune(records, groups().values.map { it.captureId }.toSet())
+        if (live.size != records.size) writeOriginals(live)
+        val onDisk = dir.list { _, n -> n.startsWith(CaptureOriginals.PREFIX) && n.endsWith(".jpg") }?.toList()
+            ?: emptyList()
+        CaptureOriginals.unreferenced(live, onDisk).forEach { File(dir, it).delete() }
+    }
+
+    private fun writeOriginals(records: Map<String, CaptureOriginals.Record>) {
+        val text = CaptureOriginals.serialize(records)
+        if (text.isEmpty()) {
+            originalsFile.delete()
+            return
+        }
+        val tmp = File(dir, "originals.txt.tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(originalsFile)) {
+            originalsFile.delete()
+            if (!tmp.renameTo(originalsFile)) error("无法保存原图记录")
+        }
     }
 
     // ------------------------------------------------------------ 后台处理队列（C-06）
@@ -287,11 +385,16 @@ class PageStore(private val dir: File) {
         )
         for ((name, mark) in PageMarks.fromSnapshot(snapshot, ids)) m = PageMarks.set(m, name, mark)
         writeMarks(m)
-        writeGroups(CaptureGroups.record(CaptureGroups.remove(groups(), listOf(job.file)), job.key, ids))
+        // 重新处理的原页改为备份、可被撤销恢复：保留它的组键，恢复后仍能按版本找到原图（C-07）
+        val baseGroups = if (job.reprocess) groups() else CaptureGroups.remove(groups(), listOf(job.file))
+        writeGroups(CaptureGroups.record(baseGroups, job.key, ids))
         writeJobs(CaptureQueue.remove(jobs(), listOf(job.file)))
-        if (!job.reprocess) {
-            parked.delete()
+        if (job.reprocess) {
+            carryOriginal(job, processed = true)
+        } else {
+            // 占位页就是正向原图：留存供确认校正（C-07），缩略图不再需要
             parkedThumb.delete()
+            keepOriginal(job, parked, move = true, processed = true)
         }
         return files
     }
@@ -307,6 +410,9 @@ class PageStore(private val dir: File) {
         }
         writeMarks(m)
         writeJobs(CaptureQueue.remove(jobs(), listOf(job.file)))
+        // 失败页本身就是原图；另存一份，以免之后重新处理把它改成备份后被清除
+        if (job.reprocess) carryOriginal(job, processed = false)
+        else keepOriginal(job, File(dir, job.file), move = false, processed = false)
         return true
     }
 
@@ -327,6 +433,7 @@ class PageStore(private val dir: File) {
                     )
                 )
                 writeJobs(CaptureQueue.remove(jobs(), listOf(job.file)))
+                carryOriginal(job, processed = false)
             }
             job.replaced.isNotEmpty() &&
                 undoReplaceGroup(listOf(placeholder), job.replaced.map { File(dir, it) }) -> Unit
@@ -346,6 +453,7 @@ class PageStore(private val dir: File) {
         val g = groups()
         val liveGroups = g.filterKeys { File(dir, it).exists() }
         if (liveGroups.size != g.size) writeGroups(liveGroups)
+        pruneOriginals()
     }
 
     @Synchronized
@@ -358,6 +466,7 @@ class PageStore(private val dir: File) {
         writeOrder(PageOrder.remove(order(), page.name))
         deleteFiles(page)
         clearRecords(listOf(page.name))
+        pruneOriginals()
     }
 
     @Synchronized
