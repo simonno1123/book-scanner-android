@@ -128,6 +128,11 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val createSearchablePdf =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
+            if (uri != null) export(uri, pdf = true, searchable = true)
+        }
+
     private val createPdf =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
             if (uri != null) export(uri, pdf = true)
@@ -893,13 +898,23 @@ class MainActivity : AppCompatActivity() {
         val name = safeFileName(book.name) + "_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         MaterialAlertDialogBuilder(this)
             .setTitle("导出 ${pages.size} 页为")
-            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）")) { _, which ->
-                if (which == 0) createPdf.launch("$name.pdf") else createZip.launch("$name.zip")
+            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF（离线中文识别）")) { _, which ->
+                when (which) {
+                    0 -> createPdf.launch("$name.pdf")
+                    1 -> createZip.launch("$name.zip")
+                    2 -> MaterialAlertDialogBuilder(this)
+                        .setTitle("为本次导出识别文字")
+                        .setMessage("使用随包 ML Kit 在本机逐页识别，应用无联网权限。可搜索文字可能有误，请核对原图。识别比普通导出耗时更长。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("继续") { _, _ -> createSearchablePdf.launch("${name}_OCR.pdf") }
+                        .show()
+                }
             }
             .show()
     }
 
-    private fun export(uri: Uri, pdf: Boolean) {
+    private fun export(uri: Uri, pdf: Boolean, searchable: Boolean = false) {
+        var emptyPages = 0
         val pages = exportSnapshot
         if (pages.isEmpty()) return
         val skipped = exportSkipped
@@ -916,8 +931,11 @@ class MainActivity : AppCompatActivity() {
                         val progress: (Int) -> Unit = { done ->
                             runOnUiThread { binding.statusText.text = "正在导出 $done/${pages.size}" }
                         }
-                        if (pdf) Exporter.writePdf(pages, os, progress)
-                        else Exporter.writeZip(pages, os, progress)
+                        when {
+                            searchable -> emptyPages = Exporter.writeSearchablePdf(pages, os, progress)
+                            pdf -> Exporter.writePdf(pages, os, progress)
+                            else -> Exporter.writeZip(pages, os, progress)
+                        }
                     }
                 }.onFailure {
                     // 中断时删除写了一半的文件，避免留下打不开的 PDF/ZIP；原页面不受影响
@@ -928,7 +946,9 @@ class MainActivity : AppCompatActivity() {
             exportSnapshot = emptyList()
             updateStatusIdle()
             result.onSuccess {
-                toast(if (skipped > 0) "导出完成：${pages.size} 页（跳过 $skipped 页）" else "导出完成：${pages.size} 页")
+                val note = if (emptyPages > 0) "，其中 $emptyPages 页未识别出文字" else ""
+                val omitted = if (skipped > 0) "（跳过 $skipped 页）" else ""
+                toast("导出完成：${pages.size} 页$omitted$note")
             }.onFailure {
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("导出失败")
