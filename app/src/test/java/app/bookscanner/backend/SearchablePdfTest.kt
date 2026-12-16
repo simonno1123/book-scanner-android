@@ -8,21 +8,31 @@ import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
-import java.awt.image.BufferedImage
+import java.util.Base64
 import java.io.ByteArrayOutputStream
 import java.io.File
-import javax.imageio.ImageIO
 
 class SearchablePdfTest {
     @get:Rule val folder = TemporaryFolder()
 
     private fun jpeg(): File {
         val file = folder.newFile()
-        val image = BufferedImage(400, 200, BufferedImage.TYPE_INT_RGB)
-        for (x in 0 until 400) for (y in 0 until 200) {
-            image.setRGB(x, y, if (x < 200) 0xffffcc else 0x112244)
-        }
-        check(ImageIO.write(image, "jpg", file))
+        // Two solid colour panels, 400 x 200, no real document data.
+        val fixture = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcp" +
+            "LDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIy" +
+            "MjIyMjIyMjIyMjIyMjL/wAARCADIAZADASIAAhEBAxEB/8QAFgABAQEAAAAAAAAAAAAAAAAAAAgH/8QAFBABAAAAAAAAAAAA" +
+            "AAAAAAAAAP/EABgBAQEBAQEAAAAAAAAAAAAAAAADBQQG/8QAGhEBAAEFAAAAAAAAAAAAAAAAAAMFQUKBwf/aAAwDAQACEQMR" +
+            "AD8A3kBkKAAAAAAAAAAAAAAAAAAAAAACJ1sInalMy11CawA1UAAAAAAAAAAAAAAAAAAAAAAFsAPLO4AAAAAAAAAAAAAAAAAA" +
+            "AAAAROthE7UpmWuoTWAGqgAAAAAAAAAAAAAAAAAAAAAAtgB5Z3AAAAAAAAAAAAAAAAAAAAAACJ1sInalMy11CawA1UAAAAAA" +
+            "AAAAAAAAAAAAAAAAFsAPLO4AAAAAAAAAAAAAAAAAAAAAAROthE7UpmWuoTWAGqgAAAAAAAAAAAAAAAAAAAAAAtgB5Z3AAAAA" +
+            "AAAAAAAAAAAAAAAAACJ1sInalMy11CawA1UAAAAAAAAAAAAAAAAAAAAAAFsAPLO4AAAAAAAAAAAAAAAAAAAAAAROthE7UpmW" +
+            "uoTWAGqgAAAAAAAAAAAAAAAAAAAAAAtgB5Z3AAAAAAAAAAAAAAAAAAAAAACJ1sInalMy11CawA1UAAAAAAAAAAAAAAAAAAAA" +
+            "AAFsAPLO4AAAAAAAAAAAAAAAAAAAAAAROthE7UpmWuoTWAGqgAAAAAAAAAAAAAAAAAAAAAAtgB5Z3AAAAAAAAAAAAAAAAAAA" +
+            "AAACJ1sInalMy11CawA1UAAAAAAAAAAAAAAAAAAAAAAFsAPLO4AAAAAAAAAAAAAAAAAAAAAAROthE7UpmWuoTWAGqgAAAAAA" +
+            "AAAAAAAAAAAAAAAAtgB5Z3AAAAAAAAAAAAAAAAAAAAAACJ1sInalMy11CawA1UAAAAAAAAAAAAAAAAAAAAAAFsAPLO4AAAAA" +
+            "AAAAAAAAAAAAAAAAAROthE7UpmWuoTWAGqgAAAAAAAAAAAAAAAAAAAAAAtgB5Z3AAAAAAAAAAAAAAAAAAAAAACJwalMy11Ca" +
+            "wA1UAAAAAAAAAAAAAAAAAAAAAAH/2Q=="
+        file.writeBytes(Base64.getDecoder().decode(fixture))
         return file
     }
 
@@ -45,15 +55,23 @@ class SearchablePdfTest {
         val searchable = pdf(listOf(line(label)))
         PDDocument.load(searchable).use { doc ->
             assertEquals(label, PDFTextStripper().getText(doc).trim())
-            val page = PDFRenderer(doc).renderImage(0)
             PDDocument.load(pdf(null)).use { plain ->
-                val original = PDFRenderer(plain).renderImage(0)
-                fun pixels(img: BufferedImage) =
-                    img.getRGB(0, 0, img.width, img.height, null, 0, img.width)
-                assertArrayEquals(pixels(original), pixels(page))
+                assertArrayEquals(render(plain), render(doc))
                 assertTrue(PDFTextStripper().getText(plain).isBlank())
             }
         }
+    }
+
+    // The Android compile classpath has no java.desktop. PDFBox runs on the host JVM.
+    private fun render(doc: PDDocument): IntArray {
+        val image = PDFRenderer::class.java.getMethod("renderImage", Integer.TYPE)
+            .invoke(PDFRenderer(doc), 0)
+        val type = image.javaClass
+        val w = type.getMethod("getWidth").invoke(image) as Int
+        val h = type.getMethod("getHeight").invoke(image) as Int
+        val int = Integer.TYPE
+        return type.getMethod("getRGB", int, int, int, int, IntArray::class.java, int, int)
+            .invoke(image, 0, 0, w, h, IntArray(w * h), 0, w) as IntArray
     }
 
     @Test fun switchFontsWithoutLosingCharacters() {
@@ -99,7 +117,7 @@ class SearchablePdfTest {
         }
         PDDocument.load(out.toByteArray()).use {
             assertEquals(2, it.numberOfPages)
-            assertEquals(values, PDFTextStripper().getText(it).trim().lines())
+            assertEquals(values, PDFTextStripper().getText(it).lines().filter { line -> line.isNotBlank() })
         }
         assertEquals(listOf(1, 2), progress)
     }

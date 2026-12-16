@@ -61,6 +61,18 @@
 - 当前适用于深色桌面、亮纸、轻度弯曲。中央分块检测高光和暗块，利用相邻亮度差与二阶差分估计模糊。白底满幅、插图、边缘遮挡、阴影、复杂书脊和无纹理页可能误判或漏检。默认拍照路径未启用自动裁切或自动标记。C-06 保存原图后再联调。
 - JVM 合成样张覆盖矩形、曲边、梯形、局部高光、暗块、软硬边缘、书脊歧义、像素插值与预算。尚无 Android 实测。真机用同一组模拟样张分别记录预览、校正的中位与 P95 耗时、峰值 PSS、误报和裁掉正文的页数占比。与 UVDoc 比较前需另核对移动端运行库授权与兼容性。
 
+### BE-04 可搜索 PDF（PR #14）
+
+**选型记录（2026-12-15）**。对比 [PaddleOCR Android 示例](https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/inference_deployment/cross_platform/android_deployment.en.md) 的运行库、检测和识别模型组合，与 [ML Kit Android 文档](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) 的随包中文库。本次使用 `com.google.mlkit:text-recognition-chinese:16.0.1`，库要求 API 23，项目 minSdk 24。官方估算每种文字每种架构约增加 4 MB，实际 APK 增量另测。未引入 Play Services 下载版。PP-OCR 的具体移动权重授权、包体、最低系统和设备性能未逐项核实，保留为后续比较对象。
+
+**离线边界**。ML Kit 受 [ML Kit 及 Google APIs 条款](https://developers.google.com/ml-kit/terms) 约束，图像及结果在设备端处理。官方说明 SDK 通常可请求更新、上报使用与性能指标。本应用通过清单合并移除 INTERNET 及网络状态权限，并在 assembleRelease 后用 aapt 检查实际 APK。无模型下载、无云端回退、不记录识别正文。系统文件选择器仍可能提供云盘，离线验收请选本机目录。
+
+**调用**。普通 PDF 和 ZIP 无需 OCR。导出时单独选择「可搜索 PDF（离线中文识别）」并确认，每次默认关闭。在 IO 线程调用 `Exporter.writeSearchablePdf`，同次导出复用一个识别器，逐页解码最终正向 JPEG。每页读取尺寸、识别和嵌图共用同一打开的文件，按确认顺序导出，无跨任务 OCR 缓存。识别器返回文字行、左上原点像素框及可用置信度。空结果保留原页并报告数量，错误终止导出并尝试清理半成品，用户可重试或显式选普通 PDF。
+
+**文字层**。行框按成品尺寸映射到 PDF 左下坐标。每页局部 Type 3 空字形、不可见模式 3、ToUnicode 映射 UTF-16BE，按 Unicode 码点分配，每 255 个不同字符切换字体。保留原 JPEG。位置按行框均分，竖排、倾斜、多栏和混合字宽可能影响选区及阅读顺序，校对仍以图像为准。搜索版包含可复制正文，分享前注意隐私。
+
+**验证范围**。JVM 用模拟识别行及生成的 JPEG，通过 PDFBox 提取中文、扩展汉字、日期和金额，检查多页顺序、跨字体和渲染像素。测试不覆盖 Android 模型推理。真机需首次安装即飞行模式冷启动，选择本地目录，验证普通导出、中文识别、搜索复制、空白页、中断清理、连续页耗时和内存。仅用模拟材料，核对姓名、金额和编号。
+
 ### 存储、导出与 OCR 联调目标
 
 PR #1 的 process 只返回 List<Bitmap>，空列表表示跳过，异常表示失败。不能用空列表表示待复核。OCR、复核信息需要独立结果通道，按页及版本绑定。由 Claude Code 通过 BookStore/PageStore 管理文件，后端不直接写书架目录。
