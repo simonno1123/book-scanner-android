@@ -26,7 +26,7 @@ Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始�
 | C-04 | 复核入口：显示待复核 / 失败页及原因、可执行操作 | 完成 | PR #11 · claude/review-entry · 每页状态存 `status.txt`；处理器抛错时保留原图标为失败页；缩略图标记、「更多 → 待复核」（仅有异常页时出现）、重新处理 / 重拍 / 确认 / 删除；导出前提示失败页 |
 | C-05 | 双页成组重拍 | 完成 | PR #13 · claude/group-retake · 组键存 `groups.txt`（文件名、captureId、revision、逻辑页序号）；重拍同组页可选「整组重拍」，新照片两页按逻辑页 ID 原位替换，组外页序不变；输出页数不同时多插少移；一次撤销恢复整组；重新处理沿用 captureId、版本加一 |
 | C-06 | 接入 BE-02 的处理状态到缩略图与导出 | 完成 | PR #15 · claude/background-queue · 先存原图为占位页（queued）再后台串行处理（processing），落盘前核对 key 与版本、过期丢弃；重启恢复未完成任务；缩略图显示「处理中」，导出前提示未完成页 |
-| C-07 | 原图保留（BE-03b 前置）：处理后独立留存正向原图，按拍摄组与版本取回原图及当次分割参数 | 完成 | PR（见本分支）· claude/keep-originals · 原图存 `o_<captureId>.jpg`、记录存 `originals.txt`；`PageStore.original(captureId, revision)` / `originalOf(page)` 只读查询；重新处理不改写原图；页删除、备份清除、撤销重拍后不再引用的原图自动清理；旧页返回 null。应 #15 中 Codex 的请求 |
+| C-07 | 原图保留（BE-03b 前置）：处理后独立留存正向原图，按拍摄组与版本取回原图及当次分割参数 | 完成 | PR #16 · claude/keep-originals · 原图存 `o_<captureId>.jpg`、记录存 `originals.txt`；`PageStore.original(captureId, revision)` / `originalOf(page)` 只读查询；重新处理不改写原图；页删除、备份清除、撤销重拍后不再引用的原图自动清理；旧页返回 null。应 #15 中 Codex 的请求 |
 
 ## 需要负责人（simonno1123）
 
