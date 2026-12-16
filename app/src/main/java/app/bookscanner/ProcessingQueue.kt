@@ -1,6 +1,9 @@
 package app.bookscanner
 
 import android.graphics.BitmapFactory
+import app.bookscanner.processing.PageImaging
+import app.bookscanner.processing.PageOutcome
+import app.bookscanner.processing.outcome
 import app.bookscanner.processing.PageProcessor
 import app.bookscanner.processing.PageProcessors
 import app.bookscanner.processing.PageStatus
@@ -84,8 +87,19 @@ object ProcessingQueue {
             }
 
             val staged = mutableListOf<PageStore.Staged>()
+            val quality = mutableListOf<PageOutcome>()
             try {
-                for (bmp in outputs) staged += store.stage(bmp)
+                for (bmp in outputs) {
+                    staged += store.stage(bmp)
+                    // A diagnostic failure must not discard a successfully staged page.
+                    quality += try {
+                        PageImaging.inspect(bmp).outcome()
+                    } catch (_: Exception) {
+                        PageOutcome.Review("质量检测未完成，请人工复核")
+                    } catch (_: OutOfMemoryError) {
+                        PageOutcome.Review("内存不足，未检测画质，请人工复核")
+                    }
+                }
             } catch (t: Throwable) {
                 staged.forEach { store.discard(it) }
                 throw t
@@ -94,7 +108,7 @@ object ProcessingQueue {
                 src.recycle()
             }
 
-            val snapshot = CaptureFlow.settle(job.key, staged.size, null)
+            val snapshot = CaptureFlow.settle(job.key, staged.size, null, quality)
             val files = store.commit(job, staged, snapshot) ?: return Result(store, job, stale = true)
             val flagged = snapshot.pages.count {
                 it.status == PageStatus.REVIEW || it.status == PageStatus.FAILED
