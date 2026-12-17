@@ -60,10 +60,42 @@ internal object AutoCrop {
         return try {
             val padded = PaperFrame(move(f.tl, -1, -1), move(f.tr, 1, -1),
                 move(f.br, 1, 1), move(f.bl, -1, 1), f.topBow, f.bottomBow)
-            PaperWarp(padded)
-            padded
+            padded.takeIf { containsPaper(PaperWarp(it), y, w, h) }
         } catch (_: IllegalArgumentException) {
             null
         }
+    }
+
+    // Check even isolated bright pixels between probes and near corners.
+    // Intersect the very same 32-segment edges used for rendering with each
+    // preview row. Extra paper or an ambiguous object outside cancels the crop.
+    private fun containsPaper(warp: PaperWarp, data: ByteArray, w: Int, h: Int): Boolean {
+        val left = DoubleArray(h) { Double.POSITIVE_INFINITY }
+        val right = DoubleArray(h) { Double.NEGATIVE_INFINITY }
+        fun edge(a: PaperPoint, b: PaperPoint) {
+            val ya = a.y * (h - 1)
+            val yb = b.y * (h - 1)
+            if (abs(ya - yb) < 1e-9) return
+            for (row in 0 until h) {
+                val t = (row - ya) / (yb - ya)
+                if (t < -1e-8 || t > 1.00000001) continue
+                val x = (a.x + t * (b.x - a.x)) * (w - 1)
+                left[row] = minOf(left[row], x)
+                right[row] = maxOf(right[row], x)
+            }
+        }
+        for (i in 0 until 32) {
+            val a = i / 32.0
+            val b = (i + 1) / 32.0
+            edge(warp.source(a, 0.0), warp.source(b, 0.0))
+            edge(warp.source(a, 1.0), warp.source(b, 1.0))
+            edge(warp.source(0.0, a), warp.source(0.0, b))
+            edge(warp.source(1.0, a), warp.source(1.0, b))
+        }
+        for (row in 0 until h) for (x in 0 until w) {
+            if ((data[row * w + x].toInt() and 255) < 150) continue
+            if (x < left[row] - 1e-6 || x > right[row] + 1e-6) return false
+        }
+        return true
     }
 }

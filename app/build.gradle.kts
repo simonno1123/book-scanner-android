@@ -93,8 +93,3 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
         }
     }
 }
-
-// Temporary BE-05 timing readout, removed before merge.
-tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
-    testLogging.showStandardStreams = true
-}

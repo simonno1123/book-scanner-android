@@ -56,6 +56,14 @@ class ScanPageTest {
         assertEquals(PageOutcome.Ready, scanQuality(good, true, true))
     }
 
+    @Test fun isolatedMarkOutsideSuggestedCropVetoesIt() {
+        val image = sheet()
+        val report = PaperAnalysis.inspect(image, w, h)
+        assertNotNull(report.frame)
+        image[33 * w + 15] = 205.toByte()
+        assertNull(AutoCrop.choose(image, w, h, report))
+    }
+
     @Test fun splitEdgeIsPreservedButOtherEdgesStillNeedEvidence() {
         for (seam in listOf(0, w - 1)) {
             val data = sheet()
