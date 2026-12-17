@@ -34,11 +34,15 @@ class OriginalCorrection private constructor(
             store.originalOf(page) == original
     }
 
-    /** Off UI thread. Coordinates are relative to the selected page, not the spread.
-     * Caller owns the returned bitmap. Null means keep the current page for review.
+    /** Both operations decode the untrimmed split from the same original.
+     * Off UI thread. Caller owns the result. Null means leave the current page alone.
      */
+    fun preview(): Bitmap? = decode(null, 0L)
+
+    fun render(confirmed: PaperFrame, budgetBytes: Long): Bitmap? = decode(confirmed, budgetBytes)
+
     @Suppress("DEPRECATION")
-    fun render(confirmed: PaperFrame, budgetBytes: Long): Bitmap? {
+    private fun decode(confirmed: PaperFrame?, budgetBytes: Long): Bitmap? {
         if (!isCurrent()) return null
         val result = try {
             val decoder = BitmapRegionDecoder.newInstance(original.file.path, false) ?: return null
@@ -47,14 +51,20 @@ class OriginalCorrection private constructor(
                     decoder.width, decoder.height) ?: return null
                 val w = bounds.right - bounds.left
                 val h = bounds.bottom - bounds.top
-                if (!canRender(w, h, budgetBytes)) return null
-                val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+                if (confirmed != null && !canRender(w, h, budgetBytes)) return null
+                val options = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                    if (confirmed == null) {
+                        while (maxOf(w, h) > 1600L * inSampleSize) inSampleSize *= 2
+                    }
+                }
                 val part = decoder.decodeRegion(
                     Rect(bounds.left, bounds.top, bounds.right, bounds.bottom), options
                 ) ?: return null
-                try {
+                if (confirmed == null) part else try {
                     if (part.width != w || part.height != h) return null
-                    PageImaging.correct(part, confirmed, budgetBytes - part.allocationByteCount.toLong())
+                    renderScan(part, confirmed, original.options.scanMode,
+                        budgetBytes - part.allocationByteCount.toLong())
                 } finally {
                     part.recycle()
                 }

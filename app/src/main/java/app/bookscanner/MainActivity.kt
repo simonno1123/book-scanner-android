@@ -761,26 +761,13 @@ class MainActivity : AppCompatActivity() {
         }
         val correction = OriginalCorrection.open(target, page)
             ?: return CorrectionDraft(error = "页面已变化或正在处理，请稍后重新打开待复核列表")
-        val preview = decodePreview(page) ?: return CorrectionDraft(error = "无法读取此页图片")
+        val preview = correction.preview() ?: return CorrectionDraft(error = "无法读取此页图片")
         val suggestion = try {
             PageImaging.inspect(preview).frame
         } catch (_: Exception) {
             null
         }
         return CorrectionDraft(correction, expected, original.options.maxEdge, preview, suggestion)
-    }
-
-    /** 解码该页成品作预览（长边不超过 1600，软件位图）。 */
-    private fun decodePreview(page: File): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(page.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
-        return BitmapFactory.decodeFile(page.absolutePath, BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        })
     }
 
     private fun showCorrection(index: Int, page: File, target: PageStore, draft: CorrectionDraft) {
