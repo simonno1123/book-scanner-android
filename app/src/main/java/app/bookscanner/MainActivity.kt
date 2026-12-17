@@ -346,7 +346,7 @@ class MainActivity : AppCompatActivity() {
         if (settings.sound) shutter.play(MediaActionSound.SHUTTER_CLICK)
 
         val extraRotation = settings.extraRotation
-        val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge, settings.splitAt)
+        val options = settings.processOptions()
         val target = store // 拍摄过程中切换书架，照片仍存入拍摄时的那本书
         val action = nextShot?.takeIf { it.store === target }
 
@@ -460,7 +460,7 @@ class MainActivity : AppCompatActivity() {
         if (store.isPending(page)) return toast("此页正在处理，请稍候")
         if (store.isCorrected(page)) return toast("此页已校正，如需重新处理请先撤销校正")
         val target = store
-        val options = ProcessOptions(settings.splitSpread, settings.rightFirst, settings.maxEdge, settings.splitAt)
+        val options = settings.processOptions()
         // 重新处理沿用原组 ID、版本取该拍摄用过的最大版本加一（BE-02 约定；不与同组另一页或校正版本冲突）
         val prev = target.groups()[page.name]
         val job = target.requeue(
@@ -1106,6 +1106,10 @@ class MainActivity : AppCompatActivity() {
         d.switchSplit.isChecked = settings.splitSpread
         d.switchRightFirst.isChecked = settings.rightFirst
         d.switchSound.isChecked = settings.sound
+        d.switchAutoCrop.isChecked = settings.autoCrop
+        val modeButtons = listOf(d.radioScanColor, d.radioScanGray, d.radioScanBw, d.radioScanOriginal)
+        ScanSettings.SCAN_MODES.forEachIndexed { i, mode -> modeButtons[i].text = ScanSettings.scanModeLabel(mode) }
+        modeButtons[ScanSettings.SCAN_MODES.indexOf(settings.scanMode).coerceAtLeast(0)].isChecked = true
 
         sensLabel(d.seekSensitivity.progress)
         stableLabel(d.seekStable.progress)
@@ -1128,6 +1132,9 @@ class MainActivity : AppCompatActivity() {
                 settings.splitSpread = d.switchSplit.isChecked
                 settings.rightFirst = d.switchRightFirst.isChecked
                 settings.sound = d.switchSound.isChecked
+                settings.autoCrop = d.switchAutoCrop.isChecked
+                val picked = modeButtons.indexOfFirst { it.isChecked }
+                if (picked >= 0) settings.scanMode = ScanSettings.SCAN_MODES[picked]
                 applySettings()
                 updateSplitUi()
             }
