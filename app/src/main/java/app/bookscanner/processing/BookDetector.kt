@@ -65,7 +65,7 @@ object BookDetector {
         return gray
     }
 
-    internal fun predict(photo: Bitmap): FloatArray {
+    private fun grayPhoto(photo: Bitmap): FloatArray {
         val line = IntArray(photo.width)
         val gray = sample(photo.width, photo.height, { y ->
             photo.getPixels(line,0,line.size,0,y,line.size,1)
@@ -73,11 +73,16 @@ object BookDetector {
             val rgb = line[x]
             (77*((rgb ushr 16) and 255)+150*((rgb ushr 8) and 255)+29*(rgb and 255)) shr 8
         }
-        return infer(gray,0)
+        return gray
     }
 
-    fun frames(photo: Bitmap, options: ProcessOptions): List<PaperFrame> =
-        BookLayout.decode(predict(photo), options.splitSpread, options.splitAt, options.rightFirst)
+    internal fun predict(photo: Bitmap): FloatArray = infer(grayPhoto(photo),0)
+
+    fun frames(photo: Bitmap, options: ProcessOptions): List<PaperFrame> {
+        val gray = grayPhoto(photo)
+        return BookLayout.decode(infer(gray,0), options.splitSpread, options.splitAt, options.rightFirst)
+            .map { BookLayout.refine(it,gray) }
+    }
 
     fun preview(image: ImageProxy, extra: Int, options: ProcessOptions): List<PaperFrame> {
         val plane = image.planes[0]

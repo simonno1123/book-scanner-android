@@ -32,6 +32,18 @@ class BookLayoutTest {
         assertTrue(BookLayout.decode(result,false,0.5f,false).isEmpty())
     }
 
+    @Test fun refineOnlyConsistentCurves() {
+        val page = PaperFrame(PaperPoint(0.1,0.2),PaperPoint(0.9,0.2),PaperPoint(0.9,0.8),PaperPoint(0.1,0.8))
+        val gray = FloatArray(256*256) { i ->
+            val x = (i%256/255.0-0.1)/0.8
+            if (i/256 >= 51-8*4*x*(1-x) && i/256 <= 204) 220f else 45f
+        }
+        val f = BookLayout.refine(page,gray)
+        assertEquals(-8/255.0,f.topBow,0.008)
+        assertEquals(0.0,f.bottomBow,0.001)
+        assertEquals(page,BookLayout.refine(page,FloatArray(gray.size)))
+    }
+
     @Test fun fitAndRotate() {
         val p = PaperPoint(0.25,0.75)
         for (r in listOf(0,90,180,270)) {

@@ -33,6 +33,37 @@ object BookLayout {
         } catch (_: IllegalArgumentException) { emptyList() }
     }
 
+    /** Estimate a shallow paper bow only where most columns agree on a
+     * continuous light-to-desk transition near the predicted edge. */
+    fun refine(frame: PaperFrame, gray: FloatArray): PaperFrame {
+        require(gray.size == 256*256)
+        fun bow(a: PaperPoint, b: PaperPoint, inward: Int): Double {
+            val offsets = mutableListOf<Double>()
+            for (i in 3..17) {
+                val u = i/20.0
+                val x = ((a.x + u*(b.x-a.x))*255 + 0.5).toInt()
+                val y = (a.y + u*(b.y-a.y))*255
+                fun light(j: Int) = gray[j*256+x]
+                var best = 28f
+                var edge = -1
+                for (j in maxOf(3,y.toInt()-11)..minOf(252,y.toInt()+11)) {
+                    val gain = (light(j+inward)+light(j+2*inward)-light(j-inward)-light(j-2*inward))/2
+                    if (gain > best && light(j+3*inward) >= 125f) {
+                        best = gain
+                        edge = j
+                    }
+                }
+                if (edge >= 0) offsets += (edge-y)/(4*u*(1-u))
+            }
+            if (offsets.size < 11) return 0.0
+            val mid = offsets.sorted()[offsets.size/2]
+            if (abs(mid) !in 1.5..11.0 || offsets.count { abs(it-mid) < 3 } < 10) return 0.0
+            return mid/255
+        }
+        val result = frame.copy(topBow=bow(frame.tl,frame.tr,1),bottomBow=bow(frame.bl,frame.br,-1))
+        return try { PaperWarp(result); result } catch (_: IllegalArgumentException) { frame }
+    }
+
     /** Inverse of clockwise rotation, in normalized coordinates. */
     fun inverse(x: Double, y: Double, degrees: Int): PaperPoint = when (degrees) {
         90 -> PaperPoint(y, 1-x)

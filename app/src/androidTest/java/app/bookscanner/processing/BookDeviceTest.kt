@@ -1,11 +1,65 @@
 package app.bookscanner.processing
 
 import android.graphics.Bitmap
+import app.bookscanner.Exporter
+import app.bookscanner.PageStore
+import app.bookscanner.ProcessingQueue
+import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.*
 import org.junit.Test
 
 class BookDeviceTest {
+    @Test fun queueOneHundredPagesAndReadBackPdf() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        BookDetector.install(ctx)
+        val bytes = inst.context.assets.open("spread.gray").use { it.readBytes() }
+        val pixels = IntArray(360*480) { -0x1000000 or ((bytes[it].toInt() and 255)*0x10101) }
+        val photo = Bitmap.createBitmap(pixels,360,480,Bitmap.Config.ARGB_8888)
+        val dir = File(ctx.cacheDir,java.util.UUID.randomUUID().toString())
+        val store = PageStore(dir)
+        val done = LinkedBlockingQueue<ProcessingQueue.Result>()
+        ProcessingQueue.listener = { done.offer(it) }
+        try {
+            repeat(50) { index ->
+                val job = store.enqueue(photo,"shot$index",ProcessOptions(true,index%2==1,1600))
+                ProcessingQueue.submit(store,job)
+            }
+            repeat(50) { index ->
+                val result = checkNotNull(done.poll(45,TimeUnit.SECONDS))
+                assertNull(result.error)
+                assertEquals(2,result.files.size)
+                assertEquals("shot$index",result.job.captureId)
+            }
+            val pages = store.pages()
+            assertEquals(100,pages.distinct().size)
+            val groups = store.groups()
+            pages.forEachIndexed { i,page ->
+                assertTrue(page.length() > 0)
+                assertEquals("shot"+(i/2),groups[page.name]?.captureId)
+                assertEquals(i%2+1,groups[page.name]?.slot)
+            }
+            val pdf = File(dir,"out.pdf")
+            pdf.outputStream().use { out -> Exporter.writePdf(pages,out) {} }
+            android.os.ParcelFileDescriptor.open(pdf,android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                android.graphics.pdf.PdfRenderer(fd).use { r ->
+                    assertEquals(100,r.pageCount)
+                    r.openPage(99).use { assertTrue(it.height > 0) }
+                }
+            }
+            val all = store.pages()
+            assertFalse(store.undoReplaceGroup(listOf(all.last()),listOf(File(dir,"missing.jpg"))))
+            assertEquals(all,store.pages())
+        } finally {
+            ProcessingQueue.listener = null
+            photo.recycle()
+            dir.deleteRecursively()
+        }
+    }
+
     @Test fun bundledModelFindsBothEnds() {
         val inst = InstrumentationRegistry.getInstrumentation()
         BookDetector.install(inst.targetContext)
