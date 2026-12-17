@@ -10,6 +10,7 @@ android {
     defaultConfig {
         applicationId = "app.bookscanner"
         minSdk = 24
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         targetSdk = 35
         // CI 上用 GitHub 的运行序号作为版本号，保证每次发布都能覆盖安装
         val build = (System.getenv("GITHUB_RUN_NUMBER") ?: "0").toInt()
@@ -58,6 +59,9 @@ tasks.withType<Test>().configureEach {
 }
 
 dependencies {
+    implementation("com.google.ai.edge.litert:litert:1.4.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.apache.pdfbox:pdfbox:2.0.32")
     // Bundled Chinese model. Do not substitute a Play Services download.
