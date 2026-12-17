@@ -56,6 +56,27 @@ class ScanPageTest {
         assertEquals(PageOutcome.Ready, scanQuality(good, true, true))
     }
 
+    @Test fun splitEdgeIsPreservedButOtherEdgesStillNeedEvidence() {
+        for (seam in listOf(0, w - 1)) {
+            val data = sheet()
+            for (y in 32..287) for (x in 0..25) {
+                data[y * w + (if (seam == 0) x else w - 1 - x)] = 210.toByte()
+            }
+            assertNull(crop(data))
+            val report = PaperAnalysis.inspectSplit(data, w, h, seam)
+            val f = requireNotNull(AutoCrop.choose(data, w, h, report, seam))
+            if (seam == 0) {
+                assertEquals(0.0, f.tl.x, 0.0)
+                assertEquals(0.0, f.bl.x, 0.0)
+            } else {
+                assertEquals(1.0, f.tr.x, 0.0)
+                assertEquals(1.0, f.br.x, 0.0)
+            }
+            data[w / 2] = 215.toByte()
+            assertNull(PaperAnalysis.inspectSplit(data, w, h, seam).frame)
+        }
+    }
+
     private fun gray(v: Int) = -16777216 or (v * 0x010101)
 
     private fun enhance(input: IntArray, mode: ScanMode, width: Int = w): IntArray {
@@ -72,7 +93,9 @@ class ScanPageTest {
         for (y in 78..83) image[y * w + 33] = gray(90)
         val stamp = 100 * w + 126
         image[stamp] = 0xffc13542.toInt()
+        image[stamp + 1] = 0xfffbd4d4.toInt()
         val color = enhance(image, ScanMode.COLOR)
+        assertTrue((color[stamp + 1] ushr 16 and 255) - (color[stamp + 1] and 255) >= 35)
         assertTrue((color[stamp] ushr 16 and 255) - (color[stamp] and 255) > 100)
         val mono = enhance(image, ScanMode.GRAY)
         assertEquals(mono[stamp] and 255, mono[stamp] ushr 16 and 255)
@@ -98,6 +121,12 @@ class ScanPageTest {
 
     @Test fun syntheticPageTiming() {
         val pixels = IntArray(1200 * 1600) { gray(if (it / 1200 % 32 == 0) 45 else 202) }
+        val startWarp = System.nanoTime()
+        val warp = PaperWarp(requireNotNull(crop(sheet(skew = 18, bow = 8))))
+        var lines = 0
+        warp.render(pixels, 1200, 1600) { _, _ -> lines++ }
+        assertEquals(warp.size(1200, 1600).second, lines)
+        println("BE-05 JVM 1200x1600 detection+warp " + (System.nanoTime() - startWarp) / 1_000_000.0 + " ms/page")
         for (mode in listOf(ScanMode.COLOR, ScanMode.GRAY, ScanMode.BW)) {
             val start = System.nanoTime()
             val result = enhance(pixels, mode, 1200)

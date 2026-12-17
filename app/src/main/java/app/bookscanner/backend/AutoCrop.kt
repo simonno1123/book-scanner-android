@@ -5,7 +5,7 @@ import kotlin.math.roundToInt
 
 /** Accept a suggestion only if the visible outline agrees on all four sides. */
 internal object AutoCrop {
-    fun choose(y: ByteArray, w: Int, h: Int, report: PaperReport): PaperFrame? {
+    fun choose(y: ByteArray, w: Int, h: Int, report: PaperReport, seam: Int? = null): PaperFrame? {
         val f = report.frame ?: return null
         if (minOf(w, h) < 96 || report.issues.isNotEmpty()) return null
         val warp = PaperWarp(f)
@@ -45,7 +45,18 @@ internal object AutoCrop {
         // corners independently: that could silently change the projection.
         val dx = maxOf(4.0 / (w - 1), 0.015)
         val dy = maxOf(4.0 / (h - 1), 0.015)
-        fun move(p: PaperPoint, x: Int, v: Int) = PaperPoint(p.x + x * dx, p.y + v * dy)
+        // The spine is a user-defined limit. Keep it in full, even if the
+        // light paper stops short of a dark gutter. Reject a skewed cut there.
+        if (seam == 0 && maxOf(f.tl.x, f.bl.x) > 0.04) return null
+        if (seam == w - 1 && minOf(f.tr.x, f.br.x) < 0.96) return null
+        fun move(p: PaperPoint, x: Int, v: Int): PaperPoint {
+            val u = when {
+                seam == 0 && x < 0 -> 0.0
+                seam == w - 1 && x > 0 -> 1.0
+                else -> p.x + x * dx
+            }
+            return PaperPoint(u, p.y + v * dy)
+        }
         return try {
             val padded = PaperFrame(move(f.tl, -1, -1), move(f.tr, 1, -1),
                 move(f.br, 1, 1), move(f.bl, -1, 1), f.topBow, f.bottomBow)

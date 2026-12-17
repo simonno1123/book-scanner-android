@@ -9,11 +9,15 @@ data class PaperReport(val frame: PaperFrame?, val issues: Set<PaperIssue>)
 
 /** Upright, tightly packed 8-bit luma. Thresholds are provisional for dark desks. */
 object PaperAnalysis {
-    fun inspect(luma: ByteArray, width: Int, height: Int): PaperReport {
+    fun inspect(luma: ByteArray, width: Int, height: Int): PaperReport =
+        inspectSplit(luma, width, height, null)
+
+    /** Only an explicit page split can stand in for one vertical edge. */
+    internal fun inspectSplit(luma: ByteArray, width: Int, height: Int, seam: Int?): PaperReport {
         require(width in 32..512 && height in 32..512 && width * height == luma.size)
         fun at(x: Int, y: Int) = luma[y * width + x].toInt() and 255
         val issues = mutableSetOf<PaperIssue>()
-        val frame = findFrame(width, height, ::at)
+        val frame = findFrame(width, height, seam, ::at)
         if (frame == null) issues += PaperIssue.BOUNDARY
 
         // Measure texture in the central region, excluding the high-contrast desk edge.
@@ -86,7 +90,7 @@ object PaperAnalysis {
         return (column + last + 1) / (2f * width)
     }
 
-    private fun findFrame(w: Int, h: Int, at: (Int, Int) -> Int): PaperFrame? {
+    private fun findFrame(w: Int, h: Int, seam: Int?, at: (Int, Int) -> Int): PaperFrame? {
         val upper = IntArray(w) { h }
         val lower = IntArray(w) { -1 }
         val scores = DoubleArray(4) { Double.NEGATIVE_INFINITY }
@@ -101,7 +105,7 @@ object PaperAnalysis {
         for (x in 0 until w) {
             for (y in 0 until h) {
                 if (at(x, y) < 150) continue
-                if (x == 0 || x == w - 1 || y == 0 || y == h - 1) return null
+                if (y == 0 || y == h - 1 || ((x == 0 || x == w - 1) && x != seam)) return null
                 upper[x] = minOf(upper[x], y)
                 lower[x] = y
                 count++

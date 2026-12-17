@@ -58,13 +58,23 @@ internal object ScanTone {
                 row[x] = when (mode) {
                     ScanMode.BW -> if (light < paper - paper / 10) BLACK else -1
                     ScanMode.GRAY -> BLACK or (tone(light, paper) * 0x010101)
-                    ScanMode.COLOR -> BLACK or (tone(rgb ushr 16 and 255, paper) shl 16) or
-                        (tone(rgb ushr 8 and 255, paper) shl 8) or tone(rgb and 255, paper)
+                    ScanMode.COLOR -> color(rgb, paper)
                     ScanMode.ORIGINAL -> rgb
                 }
             }
             write(y, row)
         }
+    }
+
+    // Keep the brightest channel of coloured ink as the gain limit. Otherwise
+    // three independently clipped channels could turn a pale red seal white.
+    private fun color(rgb: Int, paper: Int): Int {
+        val r = rgb ushr 16 and 255
+        val g = rgb ushr 8 and 255
+        val b = rgb and 255
+        val peak = maxOf(r, g, b)
+        val white = if (peak - minOf(r, g, b) >= 16) maxOf(paper, peak) else paper
+        return BLACK or (tone(r, white) shl 16) or (tone(g, white) shl 8) or tone(b, white)
     }
 
     private const val BLACK = -16777216

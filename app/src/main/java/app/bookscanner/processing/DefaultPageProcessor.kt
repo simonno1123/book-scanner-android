@@ -23,7 +23,8 @@ class DefaultPageProcessor : PageProcessor {
                 )
                 var owned = part
                 try {
-                    val scanned = scanPage(part, options)
+                    val seamLeft = if (regions.size == 2) region.left > 0 else null
+                    val scanned = scanPage(part, options, seamLeft)
                     owned = scanned.bitmap
                     if (part !== photo && part !== owned) part.recycle()
                     val result = try {

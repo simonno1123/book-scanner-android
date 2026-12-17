@@ -13,7 +13,7 @@ import kotlin.math.roundToInt
 object PageImaging {
     fun inspect(page: Bitmap): PaperReport = analyze(page, false).first
 
-    internal fun analyze(page: Bitmap, autoCrop: Boolean): Pair<PaperReport, PaperFrame?> {
+    internal fun analyze(page: Bitmap, autoCrop: Boolean, seamLeft: Boolean? = null): Pair<PaperReport, PaperFrame?> {
         val scale = minOf(1.0, 384.0 / maxOf(page.width, page.height))
         val w = (page.width * scale).roundToInt()
         val h = (page.height * scale).roundToInt()
@@ -35,8 +35,9 @@ object PageImaging {
         } finally {
             if (preview !== page) preview.recycle()
         }
-        val report = PaperAnalysis.inspect(luma, w, h)
-        return report to if (autoCrop) AutoCrop.choose(luma, w, h, report) else null
+        val seam = seamLeft?.let { if (it) 0 else w - 1 }
+        val report = PaperAnalysis.inspectSplit(luma, w, h, seam)
+        return report to if (autoCrop) AutoCrop.choose(luma, w, h, report, seam) else null
     }
 
     /** Confirmed or conservatively validated geometry. Null means keep the input for review.

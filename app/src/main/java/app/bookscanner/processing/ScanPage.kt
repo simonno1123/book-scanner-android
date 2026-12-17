@@ -16,13 +16,13 @@ internal fun scanQuality(report: PaperReport, autoCrop: Boolean, cropped: Boolea
 }
 
 /** Run quality checks before whitening: synthetic white is not camera glare. */
-internal fun scanPage(page: Bitmap, options: ProcessOptions): ScannedPage {
+internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?): ScannedPage {
     val fallback = PageOutcome.Review("内存不足，已保留未处理整页")
     return try {
         val rt = Runtime.getRuntime()
         val budget = PageCorrections.budget(rt.maxMemory(), rt.totalMemory() - rt.freeMemory())
         if (budget < 1024 * 1024) return ScannedPage(page, fallback)
-        val (report, frame) = PageImaging.analyze(page, options.autoCrop)
+        val (report, frame) = PageImaging.analyze(page, options.autoCrop, seamLeft.takeIf { options.autoCrop })
         val quality = scanQuality(report, options.autoCrop, frame != null)
         val output = renderScan(page, frame, options.scanMode, budget)
             ?: return ScannedPage(page, fallback)
