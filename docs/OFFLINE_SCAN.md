@@ -132,12 +132,19 @@
 2. 换风格一律从 C-07 保留的原图重新生成，不在成品上叠加滤镜：把该拍摄组以 `scanMode` 改后的选项排队（新任务类型"换风格"，版本取已用最大版本加一），由 `ProcessingQueue` 对原图调用 `PageProcessor.process`，成品按逻辑页原位替换整组；自动裁边对同一原图的结果是确定的，裁边位置不变。
 3. 批量换风格在后台逐组排队，缩略图显示处理中，可继续拍摄；处理中、无原图（旧数据）的页跳过并提示数量。
 4. 原页改为备份，可一次撤销（单页或整次批量）。导出使用当前成品。
-5. 已手动校正（C-08）的页：需 BE-06 提供按已确认边界重新渲染后才能换风格，在此之前跳过并提示。
+5. 已手动校正（C-08）的页：使用 BE-06 接口，缺少已确认边界或原图时跳过并提示。
 
 **BE-06（Codex）**
 1. `OriginalCorrection` 增加按已保存边界与指定 `ScanMode` 重新渲染的入口；Claude 在 `corrections.txt` 增加已确认边界四角与弯曲量（PR 中说明字段），供其读取。
 2. 核对同一原图、同一选项重复处理时自动裁边结果确定（同一输入两次输出一致），写入单元测试。
 3. 用真机样张与 vFlat 成品对比后，再评估是否需要新风格或调整 COLOR / BW 的参数（与 BE-03b 验收一起做）。
+
+**BE-06 接口与 C-10 接线（PR #24）**
+
+- 后端接口已提供。C-10 负责在用户确认校正时把实际传给 render 的 PaperFrame 一并写入校正记录。建议 PageCorrections.Record 增加 `frame: PaperFrame? = null`。在 corrections.txt 原三列后追加十列，顺序为 tl.x、tl.y、tr.x、tr.y、br.x、br.y、bl.x、bl.y、topBow、bottomBow。相对未裁的原逻辑页归一化，使用 `SavedFrameFields.encode(frame)` 的十个字符串，按 TAB 分隔，读取用 `SavedFrameFields.decode(fields.drop(3))`。保留旧三列记录的已校正标识，缺失或无效边界仅跳过换风格，禁止猜框。
+- C-10 用当前页组记录 expected（含 slot）绑定 `val saved = OriginalCorrection.openSaved(store, page, expected) { it.frame }`。回调只读取传入记录，不能从别页取框。后台调用 `saved?.render(mode, budgetBytes)`，预算沿用 PageCorrections.budget。该方法直接从 fromRevision 对应原图按原始 splitAt、rightFirst 和 slot 取区，应用已确认边界和所选颜色模式，原图模式也保留几何校正。不会再次自动裁边。返回 null 时保留现有页，不做成品回退。
+- 输出为全分辨率，调用方按 C-08 使用 saved.maxEdge 缩小，负责回收。提交前在同一存储锁内核对 `saved.isCurrent()` 和换风格任务版本，过期丢弃。换风格任务与普通拍摄排队区分，store.isPending 为真时后端拒绝渲染。换风格成功后保留校正记录的原始 fromRevision、frame、captureId 和 slot，新成品版本独立递增，不能把 fromRevision 改成上一张成品的版本。旧页备份和撤销也要保留原记录。
+- JVM 合成测试覆盖可裁、浅色桌面及遮挡回退、反向遍历四种模式重复运行后的边界与输出像素、十列往返、旧记录缺字段、越界弯曲、错页、版本过期和原图丢失。未验证 Android 解码、压缩、缩放、批量撤销及实机图像质量。待 C-10 联调和真机对照，未调整扫描参数。
 
 ### BE-04 可搜索 PDF（PR #14）
 

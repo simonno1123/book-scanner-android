@@ -127,6 +127,30 @@ class ScanPageTest {
         assertEquals(-1, enhance(intArrayOf(-1), ScanMode.GRAY, 1).single())
     }
 
+    @Test fun repeatFromSourceProducesIdenticalGeometryAndPixelsAcrossStyleChanges() {
+        for (source in listOf(sheet(skew = 18, bow = 8), sheet(205), sheet(finger = true))) {
+            val immutable = source.clone()
+            val pixels = IntArray(source.size) { gray(source[it].toInt() and 255) }
+            val first = crop(source)
+            fun render(mode: ScanMode): IntArray {
+                val next = crop(source)
+                assertEquals(first, next)
+                val warp = next?.let { PaperWarp(it) }
+                val (width, height) = warp?.size(w, h) ?: (w to h)
+                val base = if (warp == null) pixels.clone() else IntArray(width * height).also { out ->
+                    warp.render(pixels, w, h) { y, row -> row.copyInto(out, y * width) }
+                }
+                return if (mode == ScanMode.ORIGINAL) base else enhance(base, mode, width)
+            }
+            val reference = ScanMode.values().associateWith { render(it) }
+            assertFalse(reference.getValue(ScanMode.BW).contentEquals(reference.getValue(ScanMode.ORIGINAL)))
+            for (mode in ScanMode.values().reversed()) {
+                assertArrayEquals(reference.getValue(mode), render(mode))
+            }
+            assertArrayEquals(immutable, source)
+        }
+    }
+
     @Test fun syntheticPageTiming() {
         val pixels = IntArray(1200 * 1600) { gray(if (it / 1200 % 32 == 0) 45 else 202) }
         val startWarp = System.nanoTime()
