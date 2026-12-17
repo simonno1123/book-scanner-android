@@ -3,6 +3,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Independent comparison builds must never replace an existing bookshelf.
+val independent = (System.getenv("GITHUB_HEAD_REF")?.takeIf { it.isNotBlank() }
+    ?: System.getenv("GITHUB_REF_NAME")) == "codex/whole-book-scan" ||
+    providers.gradleProperty("solo").orNull == "true"
+
 android {
     namespace = "app.bookscanner"
     compileSdk = 35
@@ -17,6 +22,8 @@ android {
         versionCode = 100 + build
         versionName = "1.1.$build"
     }
+
+    defaultConfig.manifestPlaceholders["scannerLabel"] = if (independent) "翻页扫书 · Codex" else "@string/app_name"
 
     // 固定签名：CI 从仓库 Secret 解出 keystore 并通过环境变量传入。
     // 没有配置时退回 debug 签名（每次 CI 的 debug 签名不同，升级需先卸载）。
@@ -35,6 +42,10 @@ android {
 
     buildTypes {
         release {
+            if (independent) {
+                applicationIdSuffix = ".solo"
+                versionNameSuffix = "-solo"
+            }
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName(if (hasFixedKey) "fixed" else "debug")
         }
@@ -99,6 +110,13 @@ tasks.matching { it.name == "assembleRelease" }.configureEach {
             val permissions = process.inputStream.bufferedReader().use { it.readText() }
             check(process.waitFor() == 0 && "android.permission.CAMERA" in permissions)
             check("android.permission.INTERNET" !in permissions) { "Unexpected network access" }
+            if (independent) {
+                val info = ProcessBuilder(aapt.path, "dump", "badging", apk.path)
+                    .redirectErrorStream(true).start()
+                val data = info.inputStream.bufferedReader().use { it.readText() }
+                check(info.waitFor() == 0 && "package: name='app.bookscanner.solo'" in data)
+                println("Independent APK verified: app.bookscanner.solo")
+            }
             println("Offline APK verified: CAMERA present, INTERNET absent")
         }
     }

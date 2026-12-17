@@ -15,6 +15,8 @@
 
 ## 整本识别（开发分支）
 
+本分支的 GitHub Release 构建产物使用独立包名 app.bookscanner.solo，应用名为「翻页扫书 · Codex」，不会读取原版书库。本地可用 `./gradlew -Psolo=true assembleRelease` 构建。
+
 开启自动裁边，选择单页或双页，让书的四角完整入镜。双页请保持书脊在输出画面中接近竖直，绿框为实时识别结果。拖动黄点会固定分割位置，复位后恢复自动。拍摄后会重新识别原图，无法确认时保留整张照片供复核。关闭自动裁边时，手动分割并对选定区域应用风格，取景时请排除桌面。
 
 模型及测试素材来自 [book-ml](https://github.com/tvpsoft/book-ml/tree/3f03a4c63034d6fdf6543847c7f7674c9bd9dfdc)，Copyright 2026 Phuong TRAN，Apache-2.0，许可见 app/src/main/assets/book-ml-LICENSE.txt。模型随包分发，设备无需联网。测试前执行 `bash tools/scan-fixture.sh` 获取并校验公开合成样图，再在专用模拟器运行 `bash tools/scan-emulator.sh`。测试会在本地 samples/ 输出样图。测试不需要个人照片。

@@ -50,7 +50,6 @@ import app.bookscanner.ui.FrameEditView
 import app.bookscanner.backend.PaperFrame
 import app.bookscanner.processing.OriginalCorrection
 import app.bookscanner.processing.PageAction
-import app.bookscanner.processing.PageImaging
 import app.bookscanner.processing.PageStatus
 import app.bookscanner.processing.ProcessOptions
 import app.bookscanner.processing.PageProcessors
@@ -388,6 +387,10 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- 拍摄
 
     private fun capture() {
+        if (restylingStore === store) {
+            if (detector.isRunning) setAuto(false)
+            return toast("请等待换风格完成再拍摄")
+        }
         val ic = imageCapture ?: return
         if (!checkStorage(starting = false)) return
         if (!capturing.compareAndSet(false, true)) return
@@ -399,7 +402,7 @@ class MainActivity : AppCompatActivity() {
 
         val extraRotation = settings.extraRotation
         val options = settings.processOptions()
-        val target = store // 拍摄过程中切换书架，照片仍存入拍摄时的那本书
+        val target = store // 拍摄期间切换书架，照片仍存入拍摄时的那本书
         val action = nextShot?.takeIf { it.store === target }
 
         ic.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
@@ -708,6 +711,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun startRestyle(target: PageStore, pages: List<File>, mode: ScanMode) {
         if (restylingStore != null) return toast("上一次换风格还在进行，请稍候")
+        if (exporting || capturing.get()) return toast("拍摄或导出结束后再换风格")
+        if (detector.isRunning) setAuto(false)
         val plan = target.restylePlan(pages, mode)
         val skippedText = Restyle.describe(plan.skipped)
         if (plan.targets.isEmpty()) {
@@ -805,13 +810,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun pageActions(index: Int, page: File) {
         val count = store.pages().size
-        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）")
+        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）", "从原图校正边界")
         MaterialAlertDialogBuilder(this)
             .setTitle("第 ${index + 1} 页")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> chooseRetake(index, page)
                     5 -> showStyles(index, page)
+                    6 -> startCorrection(index, page)
                     1 -> {
                         if (detector.isRunning) setAuto(false)
                         setNextShot(NextShot.Insert(store, index))
@@ -834,6 +840,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun chooseRetake(index: Int, page: File) {
         if (store.isPending(page)) return toast("此页正在处理，请稍候")
+        if (restylingStore === store) return toast("请等待换风格完成再重拍")
         val group = store.groupOf(page).filter { !store.isPending(it) }
         fun start(pages: List<File>) {
             if (detector.isRunning) setAuto(false)
@@ -868,9 +875,9 @@ class MainActivity : AppCompatActivity() {
         BitmapFactory.decodeFile(page.absolutePath, opts)
         var sample = 1
         while (max(opts.outWidth, opts.outHeight) / sample > 1600) sample *= 2
-        val bmp = BitmapFactory.decodeFile(
-            page.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }
-        )
+        val bmp = try {
+            BitmapFactory.decodeFile(page.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: OutOfMemoryError) { null } ?: return toast("预览不可用，请稍后重试")
         val iv = ImageView(this).apply {
             adjustViewBounds = true
             setImageBitmap(bmp)
@@ -882,7 +889,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle(title)
             .setView(iv)
             .setPositiveButton("关闭", null)
-            .setNeutralButton("重拍 / 插页 / 调序") { _, _ -> pageActions(index, page) }
+            .setNeutralButton("校正 / 更多") { _, _ -> pageActions(index, page) }
             .setNegativeButton("删除此页") { _, _ -> confirmDeletePage(index, page) }
             .show()
     }
@@ -957,6 +964,7 @@ class MainActivity : AppCompatActivity() {
      * 用户核对或调整后明确确认，才从原图重新取出该页并校正，原位替换（可撤销）。
      */
     private fun startCorrection(index: Int, page: File) {
+        if (restylingStore === store) return toast("请等待换风格完成再校正")
         val target = store
         if (target.isPending(page)) return toast("此页正在处理，请稍候")
         if (target.isCorrected(page)) return toast("此页已校正。如需重新调整，请先点「撤销」恢复校正前的页面")
@@ -1206,6 +1214,7 @@ class MainActivity : AppCompatActivity() {
     /** 点「完成」：先检查页面完整性，有问题先告知用户，再选择导出格式。 */
     private fun chooseExport() {
         if (exporting) return toast("正在导出，请稍候")
+        if (restylingStore === store) return toast("请等待换风格完成再导出")
         val pages = store.pages()
         if (pages.isEmpty()) return toast("还没有页面可导出")
         if (detector.isRunning) setAuto(false)
