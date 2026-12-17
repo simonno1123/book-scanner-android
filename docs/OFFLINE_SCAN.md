@@ -92,6 +92,26 @@
 - **已校正的页**。新版本不登记原图，并记入 `corrections.txt`（`文件名<TAB>captureId<TAB>校正前版本`）。已校正成品不能再作为原始坐标预览，也不能从复核入口重新处理；需要重新校正时先撤销。复核入口的重新处理版本也改为该拍摄已用最大版本加一。
 - **未验证**。尚未真机测试：拖动手感、预览与成品的坐标一致性、大图解码耗时与峰值内存、预览期间重拍或删除的竞态，以及 BE-03b 所列误报率、裁字率和 PSS。
 
+### BE-05 扫描效果与自动裁边（负责人 2026-12-16 决定）
+
+**背景**。负责人反馈：成品"还是照片，不是扫描件"，桌面、手指等无关内容太多。当前 `DefaultPageProcessor` 只分页和缩放。负责人决定：**自动裁边默认开启**，并增加扫描效果（颜色增强）。
+
+**接口（Claude 已在 `ProcessOptions` 增加，默认值即新拍摄的行为）**
+- `scanMode: ScanMode = COLOR`：`ORIGINAL`（不增强）/ `COLOR`（彩色增强，保留红色印章）/ `GRAY` / `BW`（黑白二值）。
+- `autoCrop: Boolean = true`。
+- 两项随任务写入 `queue.txt`、随原图记录写入 `originals.txt`（`OptionFields`）。旧记录读出为 `ORIGINAL` + `autoCrop = false`，即当时成品的实际处理方式。
+- 接入前处理器忽略这两项，行为不变；C-09 的设置界面等 BE-05 合入后才显示。
+
+**BE-05 要求（Codex，`processing/` 与 `backend/`）**
+1. 在 `DefaultPageProcessor` 分页之后、缩放之前，按每个逻辑页处理，输出顺序与页数不变（不得因裁边改变页数，空列表仍只表示跳过）。
+2. `autoCrop`：用已有检测（`PaperAnalysis` / `PageImaging`）判断纸张边界，有把握时用已有校正（透视 + 展平）裁掉纸张外内容；**没把握时不裁，保留该逻辑页整幅**，并确保 `ProcessingQueue` 的质量检测把该页标为待复核（可沿用"边界缺失"原因）。宁可不裁，不可切掉正文、页码、页边批注、印章。
+3. `scanMode`：去阴影与不均匀光照、纸张提白、文字加深；`COLOR` 保留彩色内容（红色印章须仍可辨认）；`BW` 需自适应阈值，细笔画与小字号不得断笔。只调颜色与亮度，不裁切、不擦除。
+4. C-08 一致性：自动裁边后成品不再等于原图的分页区域。`OriginalCorrection` 从原图预览与渲染时须能还原或重新计算该页区域，手动校正的成品须套用同一 `scanMode`。如需在 `originals.txt` 增加字段（如裁边四角），在 PR 中说明，由 Claude 接存储。
+5. 内存与耗时：沿用 BE-03 的预算方式，预算不足时退回不裁 / 不增强并标待复核，不得崩溃。
+6. 测试：JVM 合成样张覆盖深色 / 浅色桌面、带手指遮挡、斜拍、弯曲、红色印章、小字号，以及"没把握不裁"的情况；记录每页耗时。真机指标并入 BE-03b 的验收。
+
+**C-09（Claude，等待 BE-05）**：扫描设置增加「扫描效果：彩色 / 灰度 / 黑白 / 原色」和「自动裁边」开关（默认彩色、开启）；BE-05 合入后再显示。
+
 ### BE-04 可搜索 PDF（PR #14）
 
 **选型记录（2026-12-15）**。对比 [PaddleOCR Android 示例](https://github.com/PaddlePaddle/PaddleOCR/blob/main/docs/version3.x/inference_deployment/cross_platform/android_deployment.en.md) 的运行库、检测和识别模型组合，与 [ML Kit Android 文档](https://developers.google.com/ml-kit/vision/text-recognition/v2/android) 的随包中文库。本次使用 `com.google.mlkit:text-recognition-chinese:16.0.1`，库要求 API 23，项目 minSdk 24。官方估算每种文字每种架构约增加 4 MB，实际 APK 增量另测。未引入 Play Services 下载版。PP-OCR 的具体移动权重授权、包体、最低系统和设备性能未逐项核实，保留为后续比较对象。
