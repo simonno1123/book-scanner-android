@@ -163,6 +163,27 @@ class PageStore(private val dir: File) {
         return Original(f, r.captureId, r.revision, r.options, r.derived)
     }
 
+    /**
+     * 导出原始照片用：按页序列出这些页的正向原图（同一次拍摄的两页共用一张，只列一次）。
+     * 已校正页取校正前的原图；处理失败的页本身就是原图；没有原图的旧页跳过。
+     */
+    @Synchronized
+    fun originalFiles(pages: List<File>): List<File> {
+        val c = corrections()
+        val m = marks()
+        val out = LinkedHashSet<File>()
+        for (page in pages) {
+            val record = c[page.name]
+            val source = when {
+                record != null -> original(record.captureId, record.fromRevision)?.file
+                m[page.name]?.status == PageStatus.FAILED -> page.takeIf { it.exists() }
+                else -> originalOf(page)?.file
+            }
+            if (source != null) out += source
+        }
+        return out.toList()
+    }
+
     /** 某一页当前版本的原图（按 groups.txt 中该页的 captureId 与 revision 查找）；没有时返回 null。 */
     @Synchronized
     fun originalOf(page: File): Original? {

@@ -129,10 +129,10 @@ object Exporter {
         return emptyPages
     }
 
-    fun writeZip(pages: List<File>, out: OutputStream, progress: (Int) -> Unit) {
+    fun writeZip(pages: List<File>, out: OutputStream, progress: (Int) -> Unit, prefix: String = "page") {
         ZipOutputStream(out.buffered(1 shl 16)).use { zip ->
             pages.forEachIndexed { i, f ->
-                zip.putNextEntry(ZipEntry(String.format(Locale.US, "page_%04d.jpg", i + 1)))
+                zip.putNextEntry(ZipEntry(String.format(Locale.US, "%s_%04d.jpg", prefix, i + 1)))
                 f.inputStream().use { it.copyTo(zip, 1 shl 16) }
                 zip.closeEntry()
                 progress(i + 1)
