@@ -88,6 +88,14 @@ class BookDeviceTest {
                 b.recycle()
             }
         }
+        val large = Bitmap.createScaledBitmap(photo,3000,4000,true)
+        val big = processor.process(large,options.copy(maxEdge=1600,scanMode=ScanMode.BW))
+        assertEquals(2,big.size)
+        big.forEach {
+            assertTrue(maxOf(it.width,it.height) in 1000..1600)
+            it.recycle()
+        }
+        large.recycle()
         val empty = Bitmap.createBitmap(360,480,Bitmap.Config.ARGB_8888)
         assertTrue(runCatching { processor.process(empty,options.copy(scanMode=ScanMode.BW)) }.isFailure)
         empty.recycle()

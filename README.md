@@ -19,6 +19,8 @@
 
 开启自动裁边，选择单页或双页，让书的四角完整入镜。双页请保持书脊在输出画面中接近竖直，绿框为实时识别结果。拖动黄点会固定分割位置，复位后恢复自动。拍摄后会重新识别原图，无法确认时保留整张照片供复核。关闭自动裁边时，手动分割并对选定区域应用风格，取景时请排除桌面。
 
+在「更多 → 导入原图扫描」选取一张本地 JPEG 或 PNG，按当前旋转、单双页、风格设置加入当前书。若来自旧版原图 ZIP，先解压，正向照片的额外旋转设为 0。导入会生成正向 JPEG 工作副本，超过 1600 万像素或单边超过 6400 像素时采样缩小；所选源文件保持不变。
+
 模型及测试素材来自 [book-ml](https://github.com/tvpsoft/book-ml/tree/3f03a4c63034d6fdf6543847c7f7674c9bd9dfdc)，Copyright 2026 Phuong TRAN，Apache-2.0，许可见 app/src/main/assets/book-ml-LICENSE.txt。模型随包分发，设备无需联网。测试前执行 `bash tools/scan-fixture.sh` 获取并校验公开合成样图，再在专用模拟器运行 `bash tools/scan-emulator.sh`。测试会在本地 samples/ 输出样图。测试不需要个人照片。
 
 ## 怎么得到 APK

@@ -145,6 +145,61 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val importPhoto = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) importOriginal(uri)
+    }
+
+    /** Read only a single document selected by the owner. Source bytes remain untouched. */
+    private fun importOriginal(uri: Uri) {
+        if (exporting || restylingStore != null || nextShot != null || capturing.get()) {
+            return toast("请先完成当前操作")
+        }
+        if (!checkStorage(false) || !capturing.compareAndSet(false,true)) return
+        val target = store
+        val options = settings.processOptions()
+        val extra = settings.extraRotation
+        captureExecutor.execute {
+            var job: CaptureQueue.Job? = null
+            var error: String? = null
+            try {
+                fun stream() = checkNotNull(contentResolver.openInputStream(uri)) { "无法打开所选图片" }
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                stream().use { BitmapFactory.decodeStream(it,null,bounds) }
+                require(bounds.outWidth > 1 && bounds.outHeight > 1) { "无法识别图片" }
+                val exif = try {
+                    stream().use { android.media.ExifInterface(it).getAttributeInt("Orientation",1) }
+                } catch (_: java.io.IOException) { 1 }
+                val decode = BitmapFactory.Options()
+                while (bounds.outWidth.toLong()*bounds.outHeight / decode.inSampleSize / decode.inSampleSize > 16000000L ||
+                    max(bounds.outWidth,bounds.outHeight)/decode.inSampleSize > 6400) decode.inSampleSize *= 2
+                val raw = checkNotNull(stream().use { BitmapFactory.decodeStream(it,null,decode) }) { "无法解码图片" }
+                try {
+                    val matrix = Matrix().apply {
+                        if (exif in listOf(2,4,5,7)) postScale(-1f,1f)
+                        val rotation = when (exif) {
+                            3,4 -> 180
+                            6,7 -> 90
+                            5,8 -> 270
+                            else -> 0
+                        }
+                        postRotate(((rotation+extra)%360).toFloat())
+                    }
+                    val upright = Bitmap.createBitmap(raw,0,0,raw.width,raw.height,matrix,true)
+                    try { job = saveOriginal(target,upright,options,null) }
+                    finally { if (upright !== raw) upright.recycle() }
+                } finally { raw.recycle() }
+            } catch (_: OutOfMemoryError) {
+                error = "图片过大，无法导入"
+            } catch (e: Exception) { error = e.message ?: "无法处理所选图片" }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    onCaptureDone(target,null,job,error)
+                    if (job != null) toast("已导入，正在处理")
+                }
+            }
+        }
+    }
+
     private val createSearchablePdf =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
             if (uri != null) export(uri, pdf = true, searchable = true)
@@ -582,6 +637,7 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 3, 2, "扫描设置")
         menu.menu.add(0, 5, 3, "全书换风格")
         menu.menu.add(0, 6, 4, "导出诊断日志")
+        menu.menu.add(0, 7, 5, "导入原图扫描")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> toggleTorch()
@@ -589,6 +645,10 @@ class MainActivity : AppCompatActivity() {
                 3 -> showSettings()
                 4 -> showReview()
                 5 -> chooseBookStyle()
+                7 -> {
+                    if (detector.isRunning) setAuto(false)
+                    importPhoto.launch(arrayOf("image/jpeg","image/png"))
+                }
                 6 -> createDiagnostics.launch("BookScanner诊断_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) + ".txt")
             }
             true

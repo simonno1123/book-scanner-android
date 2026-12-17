@@ -33,7 +33,7 @@ jobs:
       - name: Record emulator sample for visual regression
         run: |
           if ! command -v montage; then sudo apt-get update && sudo apt-get install -y imagemagick; fi
-          montage samples/{ORIGINAL0,ORIGINAL1,COLOR0,COLOR1,BW0,BW1}.png -tile 2x3 -background grey -geometry '+2+2' /tmp/pages.png
+          montage samples/{ORIGINAL0,ORIGINAL1,COLOR0,COLOR1,GRAY0,GRAY1,BW0,BW1}.png -tile 2x4 -background grey -geometry '+2+2' /tmp/pages.png
           convert samples/input.png /tmp/pages.png +append -quality 95 /tmp/comparison.jpg
           base64 -w 6000 /tmp/comparison.jpg | sed 's/^/SAMPLE-JPEG /'
       - uses: actions/upload-artifact@v4
