@@ -9,6 +9,7 @@ import app.bookscanner.PageCorrections
 import app.bookscanner.PageStore
 import app.bookscanner.backend.PageRegion
 import app.bookscanner.backend.PaperFrame
+import app.bookscanner.backend.PaperPoint
 import java.io.File
 import java.io.IOException
 
@@ -75,6 +76,23 @@ class OriginalCorrection private constructor(
     /** Both operations decode the untrimmed split from the same original.
      * Off UI thread. Caller owns the result. Null means leave the current page alone.
      */
+    fun suggestion(preview: Bitmap): PaperFrame? {
+        if (!original.derived) return null
+        val options = original.options
+        if (options.autoCrop) {
+            val detected = try {
+                BookDetector.frames(preview,options).getOrNull(group.slot-1)
+            } catch (_: Exception) { null } catch (_: LinkageError) { null }
+            if (detected != null) return detected
+        }
+        if (!options.splitSpread) return PageImaging.inspect(preview).frame
+        val left = (group.slot == 1) != options.rightFirst
+        val x = options.splitAt.toDouble().coerceIn(0.1,0.9)
+        val a = if (left) 0.0 else x
+        val b = if (left) x else 1.0
+        return PaperFrame(PaperPoint(a,0.0),PaperPoint(b,0.0),PaperPoint(b,1.0),PaperPoint(a,1.0))
+    }
+
     fun preview(): Bitmap? = decode(null, 0L)
 
     fun render(confirmed: PaperFrame, budgetBytes: Long): Bitmap? = decode(confirmed, budgetBytes)
@@ -89,11 +107,13 @@ class OriginalCorrection private constructor(
         val result = try {
             val decoder = BitmapRegionDecoder.newInstance(original.file.path, false) ?: return null
             try {
-                val bounds = originalRegion(original.options, original.derived, group.slot,
-                    decoder.width, decoder.height) ?: return null
+                // Pre-IMG-01 saved corners were relative to a fixed half.
+                val bounds = if (saved == null || saved.full) PageRegion(0,0,decoder.width,decoder.height)
+                    else originalRegion(original.options, original.derived, group.slot,
+                        decoder.width, decoder.height) ?: return null
                 val w = bounds.right - bounds.left
                 val h = bounds.bottom - bounds.top
-                if (confirmed != null && !canRender(w, h, budgetBytes)) return null
+                if (confirmed != null && 4L*w*h > budgetBytes) return null
                 val options = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                     if (confirmed == null) {
@@ -105,8 +125,7 @@ class OriginalCorrection private constructor(
                 ) ?: return null
                 if (confirmed == null) part else try {
                     if (part.width != w || part.height != h) return null
-                    renderScan(part, confirmed, mode,
-                        budgetBytes - part.allocationByteCount.toLong())
+                    renderBook(part,original.options.copy(scanMode=mode),listOf(confirmed)).single().bitmap
                 } finally {
                     part.recycle()
                 }

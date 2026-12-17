@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import app.bookscanner.processing.BookDetector
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.text.InputType
@@ -180,6 +181,7 @@ class MainActivity : AppCompatActivity() {
         setupEdgeToEdge()
 
         CrashLog.install(filesDir, deviceLine())
+        BookDetector.install(applicationContext)
         settings = ScanSettings(this)
         books = BookStore(this)
         book = books.current()
@@ -279,7 +281,32 @@ class MainActivity : AppCompatActivity() {
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
-                analysis.setAnalyzer(analysisExecutor, detector)
+                var nextPreview = 0L
+                analysis.setAnalyzer(analysisExecutor) { image ->
+                    try {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now >= nextPreview && settings.autoCrop) {
+                            nextPreview = now + 250
+                            val extra = settings.extraRotation
+                            val options = settings.processOptions()
+                            val ratio0 = image.width.toFloat()/image.height
+                            val aspect = if (image.imageInfo.rotationDegrees % 180 == 0) ratio0 else 1f/ratio0
+                            val frames = try {
+                                BookDetector.preview(image,extra,options)
+                            } catch (_: Exception) { emptyList() }
+                              catch (_: LinkageError) { emptyList() }
+                              catch (_: OutOfMemoryError) { emptyList() }
+                            runOnUiThread {
+                                if (!isDestroyed && options == settings.processOptions() && extra == settings.extraRotation) {
+                                    binding.splitOverlay.configure(aspect,extra,options.splitAt)
+                                    binding.splitOverlay.frames = frames
+                                }
+                            }
+                        }
+                    } finally {
+                        detector.analyze(image) // owns and closes the proxy
+                    }
+                }
 
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(
@@ -342,7 +369,12 @@ class MainActivity : AppCompatActivity() {
         binding.levelBar.progress = min(100, (level / (threshold * 2f) * 100f).roundToInt())
         if (exporting) return
         binding.statusText.text = when (state) {
-            PageTurnDetector.State.IDLE -> "已暂停 · 可手动拍或按音量键"
+            PageTurnDetector.State.IDLE -> when {
+                !settings.autoCrop -> "手动取景 · 已关闭自动裁边"
+                binding.splitOverlay.frames.isNotEmpty() -> "已识别纸面 · 核对绿框后拍摄"
+                settings.splitSpread -> "请让两页完整入镜，书脊朝上或下"
+                else -> "请让单页四角完整入镜"
+            }
             PageTurnDetector.State.WAIT_TURN -> "请翻页…"
             PageTurnDetector.State.WAIT_STABLE -> "等待画面稳定…（手请移开）"
             PageTurnDetector.State.CAPTURING -> "拍摄中…"
@@ -378,7 +410,10 @@ class MainActivity : AppCompatActivity() {
                     val rotation = (image.imageInfo.rotationDegrees + extraRotation) % 360
                     val raw = image.toBitmap()
                     image.close()
-                    val upright = rotate(raw, rotation)
+                    val upright = try { rotate(raw, rotation) } catch (t: Throwable) {
+                        raw.recycle()
+                        throw t
+                    }
                     try {
                         job = saveOriginal(target, upright, options, action)
                     } finally {
@@ -480,6 +515,7 @@ class MainActivity : AppCompatActivity() {
         if (store.isPending(page)) return toast("此页正在处理，请稍候")
         if (store.isCorrected(page)) return toast("此页已校正，如需重新处理请先撤销校正")
         val target = store
+        if (target.originalOf(page)?.derived == true) return startCorrection(index,page)
         val options = settings.processOptions()
         // 重新处理沿用原组 ID、版本取该拍摄用过的最大版本加一（BE-02 约定；不与同组另一页或校正版本冲突）
         val prev = target.groups()[page.name]
@@ -671,7 +707,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startRestyle(target: PageStore, pages: List<File>, mode: ScanMode) {
-        if (restyling.isNotEmpty()) return toast("上一次换风格还在进行，请稍候")
+        if (restylingStore != null) return toast("上一次换风格还在进行，请稍候")
         val plan = target.restylePlan(pages, mode)
         val skippedText = Restyle.describe(plan.skipped)
         if (plan.targets.isEmpty()) {
@@ -735,25 +771,20 @@ class MainActivity : AppCompatActivity() {
         if (scrollToEnd && pages.isNotEmpty()) binding.thumbs.scrollToPosition(pages.size - 1)
     }
 
-    /** 撤销最近一次拍摄（含重拍、插页、重新处理，处理中也可撤销）；没有记录时删除最后一页。 */
+    /** 撤销最近一次拍摄（含重拍、插页、重新处理）。无法确认操作对象时不删除任何页。 */
     private fun undoLast() {
-        val shot = lastShot?.takeIf { it.store === store }
-        lastShot = null
-        val files = shot?.let { s ->
-            s.files?.filter { store.indexOf(it) >= 0 } ?: store.filesOf(s.captureId, s.revision)
-        }.orEmpty()
-        if (shot == null || files.isEmpty()) {
-            val last = store.pages().lastOrNull() ?: return toast("还没有页面")
-            store.delete(last)
-            refreshPages(scrollToEnd = true)
-            toast("已删除最后一页")
-            return
-        }
+        if (restylingStore != null) return toast("正在换风格，完成后可整批撤销")
+        val shot = lastShot?.takeIf { it.store === store } ?: return toast("没有可撤销的操作")
+        val files = shot.files ?: store.filesOf(shot.captureId, shot.revision)
+        if (files.isEmpty() || files.any { store.indexOf(it) < 0 }) return toast("页面已变化，未删除任何页")
         // 删除占位页会让排队中的任务失效，处理结果不会再写回
-        if (shot.replaced.isNotEmpty() && store.undoReplaceGroup(files, shot.replaced)) {
+        if (shot.replaced.isNotEmpty()) {
+            if (!store.undoReplaceGroup(files, shot.replaced)) return toast("备份不完整，保留当前页面")
+            lastShot = null
             refreshPages()
             toast("已撤销，恢复原页面")
         } else {
+            lastShot = null
             files.forEach { store.delete(it) }
             refreshPages()
             toast("已撤销上一次拍摄（${files.size} 页）")
@@ -954,7 +985,9 @@ class MainActivity : AppCompatActivity() {
             ?: return CorrectionDraft(error = "页面已变化或正在处理，请稍后重新打开待复核列表")
         val preview = correction.preview() ?: return CorrectionDraft(error = "无法读取此页图片")
         val suggestion = try {
-            PageImaging.inspect(preview).frame
+            correction.suggestion(preview)
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }
@@ -1054,21 +1087,23 @@ class MainActivity : AppCompatActivity() {
     private fun toggleSpreadMode() {
         settings.splitSpread = !settings.splitSpread
         updateSplitUi()
-        toast(if (settings.splitSpread) "双页模式：每张拍左右两页，拖动黄线对准书脊" else "单页模式")
+        toast(if (settings.splitSpread) "双页模式：绿框表示识别结果，拖动黄点可手动指定书脊" else "单页模式")
     }
 
     private fun resetSplit() {
         settings.splitAt = 0.5f
         updateSplitUi()
-        toast("分割线已复位到正中")
+        toast(if (settings.autoCrop) "已恢复自动识别书脊" else "分割线已复位到正中")
     }
 
     private fun updateSplitUi() {
         val spread = settings.splitSpread
         binding.btnMode.text = getString(if (spread) R.string.mode_double else R.string.mode_single)
         binding.btnResetSplit.visibility = if (spread) View.VISIBLE else View.GONE
-        binding.splitOverlay.visibility = if (spread) View.VISIBLE else View.GONE
-        if (spread) binding.splitOverlay.configure(uprightAspect(), settings.extraRotation, settings.splitAt)
+        binding.splitOverlay.spread = spread
+        binding.splitOverlay.frames = emptyList()
+        binding.splitOverlay.visibility = if (spread || settings.autoCrop) View.VISIBLE else View.GONE
+        binding.splitOverlay.configure(uprightAspect(), settings.extraRotation, settings.splitAt)
     }
 
     /** 正向原图的宽/高。取自拍照用例的实际分辨率，未就绪时按 4:3 竖拍估计。 */

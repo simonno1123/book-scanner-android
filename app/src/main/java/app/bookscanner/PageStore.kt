@@ -108,13 +108,19 @@ class PageStore(private val dir: File) {
     /** 撤销一次成组重拍：恢复 originals 到原位置，删除 replacements。没有可恢复的备份时返回 false。 */
     @Synchronized
     fun undoReplaceGroup(replacements: List<File>, originals: List<File>): Boolean {
-        val restored = originals.filter { orig ->
-            val bak = File(dir, BAK + orig.name)
-            if (!bak.exists() || orig.exists() || !bak.renameTo(orig)) return@filter false
-            File(dir, BAK + thumbFor(orig).name).renameTo(thumbFor(orig))
-            true
+        val current = order()
+        if (originals.isEmpty() || replacements.isEmpty() ||
+            replacements.any { it.name !in current || !it.isFile } ||
+            originals.any { it.exists() || !File(dir, BAK + it.name).isFile }) return false
+        val restored = mutableListOf<File>()
+        for (orig in originals) {
+            if (!File(dir, BAK + orig.name).renameTo(orig)) {
+                for (file in restored) file.renameTo(File(dir, BAK + file.name))
+                return false
+            }
+            restored += orig
         }
-        if (restored.isEmpty()) return false
+        for (file in restored) File(dir, BAK + thumbFor(file).name).renameTo(thumbFor(file))
         writeOrder(PageOrder.replaceGroup(order(), replacements.map { it.name }, restored.map { it.name }))
         replacements.forEach { deleteFiles(it) }
         clearRecords(replacements.map { it.name })
@@ -294,7 +300,7 @@ class PageStore(private val dir: File) {
         thumbFor(page).renameTo(File(dir, BAK + thumbFor(page).name))
         // 原页的组键与状态保留（备份可被撤销恢复）；新页沿用拍摄与逻辑页序号，状态为正常
         writeGroups(LinkedHashMap(groups()).apply { put(file.name, PageCorrections.entryFor(expected, revision)) })
-        writeCorrections(PageCorrections.put(corrections(), file.name, expected, frame))
+        writeCorrections(PageCorrections.put(corrections(), file.name, expected, frame, full = true))
         return file
     }
 

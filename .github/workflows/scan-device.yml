@@ -27,7 +27,15 @@ jobs:
         with:
           api-level: 34
           arch: x86_64
-          script: bash gradlew connectedDebugAndroidTest
+          script: |
+            bash gradlew connectedDebugAndroidTest
+            mkdir -p samples
+            adb exec-out run-as app.bookscanner tar -cf - -C files/samples . | tar -xf - -C samples
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scanned-pages
+          path: samples/*.png
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: always()
         with:

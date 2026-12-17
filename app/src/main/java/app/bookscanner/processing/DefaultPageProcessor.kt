@@ -13,6 +13,7 @@ class DefaultPageProcessor : PageProcessor {
         scan(photo, options).map { it.bitmap }
 
     internal fun scan(photo: Bitmap, options: ProcessOptions): List<ScannedPage> {
+        if (options.autoCrop) return scanBook(photo, options)
         val regions = options.pageRegions(photo.width, photo.height)
         val done = mutableListOf<ScannedPage>()
         try {
