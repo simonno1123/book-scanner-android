@@ -51,6 +51,12 @@ android {
     }
 }
 
+// 仅影响 JVM 单元测试：CI 的 Temurin 17.0.21 用 C2 编译 PaperWarp 构造函数时崩溃（SIGSEGV，PR #25），
+// 该方法改为解释执行。Android 设备用 ART，不受影响。
+tasks.withType<Test>().configureEach {
+    jvmArgs("-XX:CompileCommand=quiet", "-XX:CompileCommand=exclude,app.bookscanner.backend.PaperWarp::<init>")
+}
+
 dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.apache.pdfbox:pdfbox:2.0.32")

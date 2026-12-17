@@ -139,6 +139,14 @@
 2. 核对同一原图、同一选项重复处理时自动裁边结果确定（同一输入两次输出一致），写入单元测试。
 3. 用真机样张与 vFlat 成品对比后，再评估是否需要新风格或调整 COLOR / BW 的参数（与 BE-03b 验收一起做）。
 
+**C-10 实现（PR #25）**
+
+- 换风格单位见 `Restyle.plan`：未校正页按拍摄组（同 captureId + revision）整组处理，组内两页保持同一新版本、仍可整组重拍；已校正页单独处理。
+- 未校正页：`ProcessingQueue` 在处理线程上用该版本原图记录的参数、换成目标 `scanMode` 调用 `PageProcessor.process`，取对应逻辑页；已校正页：`OriginalCorrection.openSaved(...) { it.frame }` 后 `render(mode, budget)`，按 `saved.maxEdge` 缩小。
+- `PageStore.commitRestyle` 在同一锁内复核页序、组记录、未排队及原图 / 校正记录未变，再原位替换；新页版本取 `nextRevision`，状态与校正记录（fromRevision、边界）带到新页；未校正页登记新版本原图记录（同一原图文件、新风格）。旧页改为备份，一次撤销恢复整批。
+- `corrections.txt` 在原三列后追加十列边界（`SavedFrameFields`），确认校正时写入实际渲染用的边界；旧三列记录跳过换风格。
+- 进行中的页只在内存中标记"处理中"；中途退出时未换的页保持原样，不写队列。
+
 **BE-06 接口与 C-10 接线（PR #24）**
 
 - 后端接口已提供。C-10 负责在用户确认校正时把实际传给 render 的 PaperFrame 一并写入校正记录。建议 PageCorrections.Record 增加 `frame: PaperFrame? = null`。在 corrections.txt 原三列后追加十列，顺序为 tl.x、tl.y、tr.x、tr.y、br.x、br.y、bl.x、bl.y、topBow、bottomBow。相对未裁的原逻辑页归一化，使用 `SavedFrameFields.encode(frame)` 的十个字符串，按 TAB 分隔，读取用 `SavedFrameFields.decode(fields.drop(3))`。保留旧三列记录的已校正标识，缺失或无效边界仅跳过换风格，禁止猜框。

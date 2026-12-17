@@ -1,10 +1,12 @@
 package app.bookscanner
 
 import android.graphics.Bitmap
+import app.bookscanner.backend.PaperFrame
 import app.bookscanner.processing.CaptureKey
 import app.bookscanner.processing.CaptureSnapshot
 import app.bookscanner.processing.PageStatus
 import app.bookscanner.processing.ProcessOptions
+import app.bookscanner.processing.ScanMode
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -256,6 +258,7 @@ class PageStore(private val dir: File) {
         expected: CaptureGroups.Entry,
         bmp: Bitmap,
         stillValid: () -> Boolean,
+        frame: PaperFrame? = null,
         quality: Int = 90
     ): File? {
         if (!PageCorrections.accepts(
@@ -270,8 +273,91 @@ class PageStore(private val dir: File) {
         thumbFor(page).renameTo(File(dir, BAK + thumbFor(page).name))
         // 原页的组键与状态保留（备份可被撤销恢复）；新页沿用拍摄与逻辑页序号，状态为正常
         writeGroups(LinkedHashMap(groups()).apply { put(file.name, PageCorrections.entryFor(expected, revision)) })
-        writeCorrections(PageCorrections.put(corrections(), file.name, expected))
+        writeCorrections(PageCorrections.put(corrections(), file.name, expected, frame))
         return file
+    }
+
+    // ------------------------------------------------------------ 拍后换风格（C-10）
+
+    /** 规划一次换风格：wanted 为选中的页（单页或整本书），见 [Restyle.plan]。 */
+    @Synchronized
+    fun restylePlan(wanted: Collection<File>, mode: ScanMode): Restyle.Plan {
+        val records = originals()
+        return Restyle.plan(
+            order(), wanted.map { it.name }, groups(), corrections(), jobs().keys, mode
+        ) { e ->
+            CaptureOriginals.find(records, e.captureId, e.revision)
+                ?.takeIf { it.derived && File(dir, it.file).exists() }?.options?.scanMode
+        }
+    }
+
+    /** 未校正页的当前风格（来自该版本原图记录）；已校正页、旧页返回 null。 */
+    @Synchronized
+    fun styleOf(page: File): ScanMode? {
+        if (isCorrected(page)) return null
+        return originalOf(page)?.takeIf { it.derived }?.options?.scanMode
+    }
+
+    /**
+     * 提交一次换风格：在同一锁内复核各页仍在页序中、组记录未变、不在排队处理中，且 stillValid（原图或
+     * 校正记录未变）；任一不符时丢弃暂存的成品并返回 null。通过后新页原位替换旧页（旧页改为备份，可用
+     * [undoReplaceGroup] 撤销），沿用 captureId 与逻辑页序号、版本取该拍摄下一个可用版本；页面状态与
+     * 校正记录（含 fromRevision 与边界，BE-06 约定）随之带到新页；未校正页另登记新版本的原图记录（同一份原图、新风格）。
+     */
+    @Synchronized
+    fun commitRestyle(
+        target: Restyle.Target,
+        staged: List<Staged>,
+        mode: ScanMode,
+        stillValid: () -> Boolean
+    ): List<File>? {
+        val current = order()
+        val g = groups()
+        val q = jobs()
+        val valid = staged.size == target.pages.size &&
+            target.pages.withIndex().all { (i, n) -> n in current && g[n] == target.expected[i] && n !in q } &&
+            stillValid()
+        if (!valid) {
+            staged.forEach { discard(it) }
+            return null
+        }
+        val first = target.expected.first()
+        val revision = nextRevision(first.captureId)
+        val files = staged.map { s ->
+            val f = nextFile()
+            check(s.image.renameTo(f)) { "无法保存页面" }
+            s.thumb.renameTo(thumbFor(f))
+            f
+        }
+        writeOrder(PageOrder.replaceGroup(current, target.pages, files.map { it.name }))
+        for (name in target.pages) {
+            val old = File(dir, name)
+            old.renameTo(File(dir, BAK + name))
+            thumbFor(old).renameTo(File(dir, BAK + thumbFor(old).name))
+        }
+        val newGroups = LinkedHashMap(g)
+        var m = marks()
+        val c = corrections()
+        val newCorrections = LinkedHashMap(c)
+        target.pages.forEachIndexed { i, old ->
+            val name = files[i].name
+            val e = target.expected[i]
+            newGroups[name] = CaptureGroups.Entry(e.captureId, revision, e.slot)
+            m[old]?.let { m = PageMarks.set(m, name, it) }
+            c[old]?.let { newCorrections[name] = it }
+        }
+        writeGroups(newGroups)
+        writeMarks(m)
+        if (newCorrections.size != c.size) writeCorrections(newCorrections)
+        if (!target.corrected) {
+            val records = originals()
+            CaptureOriginals.find(records, first.captureId, first.revision)?.let { r ->
+                writeOriginals(
+                    CaptureOriginals.put(records, r.copy(revision = revision, options = r.options.copy(scanMode = mode)))
+                )
+            }
+        }
+        return files
     }
 
     private fun writeCorrections(records: Map<String, PageCorrections.Record>) {
