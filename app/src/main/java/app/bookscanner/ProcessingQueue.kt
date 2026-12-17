@@ -1,6 +1,7 @@
 package app.bookscanner
 
 import android.graphics.BitmapFactory
+import app.bookscanner.processing.DefaultPageProcessor
 import app.bookscanner.processing.PageImaging
 import app.bookscanner.processing.PageOutcome
 import app.bookscanner.processing.outcome
@@ -74,8 +75,16 @@ object ProcessingQueue {
             }
             val src = decoded ?: return fail(store, job, "无法读取原图")
 
+            // Keep each warning attached to its logical page, including right-first spreads.
+            val quality = mutableListOf<PageOutcome>()
             val outputs = try {
-                processor.process(src, job.options)
+                val active = processor
+                if (active is DefaultPageProcessor) {
+                    active.scan(src, job.options).map {
+                        quality += it.quality
+                        it.bitmap
+                    }
+                } else active.process(src, job.options)
             } catch (t: Throwable) {
                 src.recycle()
                 return fail(store, job, t.message ?: t.javaClass.simpleName)
@@ -87,10 +96,10 @@ object ProcessingQueue {
             }
 
             val staged = mutableListOf<PageStore.Staged>()
-            val quality = mutableListOf<PageOutcome>()
             try {
-                for (bmp in outputs) {
+                for ((index, bmp) in outputs.withIndex()) {
                     staged += store.stage(bmp)
+                    if (index < quality.size) continue
                     // A diagnostic failure must not discard a successfully staged page.
                     quality += try {
                         PageImaging.inspect(bmp).outcome()

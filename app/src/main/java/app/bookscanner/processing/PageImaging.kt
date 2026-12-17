@@ -1,6 +1,7 @@
 package app.bookscanner.processing
 
 import android.graphics.Bitmap
+import app.bookscanner.backend.AutoCrop
 import app.bookscanner.backend.PaperAnalysis
 import app.bookscanner.backend.PaperFrame
 import app.bookscanner.backend.PaperIssue
@@ -10,11 +11,13 @@ import kotlin.math.roundToInt
 
 /** Call off the UI thread with an upright software bitmap. Input remains caller-owned. */
 object PageImaging {
-    fun inspect(page: Bitmap): PaperReport {
+    fun inspect(page: Bitmap): PaperReport = analyze(page, false).first
+
+    internal fun analyze(page: Bitmap, autoCrop: Boolean, seamLeft: Boolean? = null): Pair<PaperReport, PaperFrame?> {
         val scale = minOf(1.0, 384.0 / maxOf(page.width, page.height))
         val w = (page.width * scale).roundToInt()
         val h = (page.height * scale).roundToInt()
-        if (minOf(w, h) < 32) return PaperReport(null, setOf(PaperIssue.BOUNDARY))
+        if (minOf(w, h) < 32) return PaperReport(null, setOf(PaperIssue.BOUNDARY)) to null
         val preview = Bitmap.createScaledBitmap(page, w, h, true)
         val luma = ByteArray(w * h)
         try {
@@ -32,10 +35,12 @@ object PageImaging {
         } finally {
             if (preview !== page) preview.recycle()
         }
-        return PaperAnalysis.inspect(luma, w, h)
+        val seam = seamLeft?.let { if (it) 0 else w - 1 }
+        val report = PaperAnalysis.inspectSplit(luma, w, h, seam)
+        return report to if (autoCrop) AutoCrop.choose(luma, w, h, report, seam) else null
     }
 
-    /** Explicitly confirmed geometry only. Null means keep the input for review.
+    /** Confirmed or conservatively validated geometry. Null means keep the input for review.
      * Budget covers the source copy, output ARGB pixels and line buffer.
      */
     fun correct(page: Bitmap, confirmed: PaperFrame, budgetBytes: Long): Bitmap? {

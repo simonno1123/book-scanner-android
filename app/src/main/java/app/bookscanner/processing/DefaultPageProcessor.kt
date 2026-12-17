@@ -6,19 +6,43 @@ import app.bookscanner.backend.SplitPlanner
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-/** 默认处理：按需拆分左右页，再缩放到设定分辨率。不做裁边、矫正。 */
+/** 分页 → 原始画质检测 → 可选裁边和增强 → 限制长边。 */
 class DefaultPageProcessor : PageProcessor {
 
-    override fun process(photo: Bitmap, options: ProcessOptions): List<Bitmap> {
+    override fun process(photo: Bitmap, options: ProcessOptions): List<Bitmap> =
+        scan(photo, options).map { it.bitmap }
+
+    internal fun scan(photo: Bitmap, options: ProcessOptions): List<ScannedPage> {
         val regions = options.pageRegions(photo.width, photo.height)
-        return regions.map { region ->
-            val part = if (regions.size == 1) photo else Bitmap.createBitmap(
-                photo, region.left, region.top,
-                region.right - region.left, region.bottom - region.top
-            )
-            val scaled = limitSize(part, options.maxEdge)
-            if (scaled !== part && part !== photo) part.recycle()
-            scaled
+        val done = mutableListOf<ScannedPage>()
+        try {
+            for (region in regions) {
+                val part = if (regions.size == 1) photo else Bitmap.createBitmap(
+                    photo, region.left, region.top,
+                    region.right - region.left, region.bottom - region.top
+                )
+                var owned = part
+                try {
+                    val seamLeft = if (regions.size == 2) region.left > 0 else null
+                    val scanned = scanPage(part, options, seamLeft)
+                    owned = scanned.bitmap
+                    if (part !== photo && part !== owned) part.recycle()
+                    val result = try {
+                        scanned.copy(bitmap = limitSize(owned, options.maxEdge))
+                    } catch (_: OutOfMemoryError) {
+                        scanned.copy(quality = PageOutcome.Review("内存不足，未缩小页面"))
+                    }
+                    done += result
+                    if (result.bitmap !== owned && owned !== photo) owned.recycle()
+                } catch (error: Throwable) {
+                    if (owned !== photo) owned.recycle()
+                    throw error
+                }
+            }
+            return done
+        } catch (error: Throwable) {
+            done.forEach { if (it.bitmap !== photo) it.bitmap.recycle() }
+            throw error
         }
     }
 
