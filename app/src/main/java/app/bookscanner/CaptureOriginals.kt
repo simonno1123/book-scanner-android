@@ -7,7 +7,8 @@ import app.bookscanner.processing.ProcessOptions
  *
  * 每次拍摄的正向原图在处理完成（或处理失败）后另存为 `o_<captureId>.jpg`，一个 captureId 只有一份原图，
  * 重新处理不会覆盖它。记录存于书目录下的 originals.txt，一行一个版本：
- * `captureId<TAB>revision<TAB>原图文件名<TAB>双页(0/1)<TAB>右页优先(0/1)<TAB>长边上限<TAB>分割比例<TAB>已分割(0/1)`
+ * `captureId<TAB>revision<TAB>原图文件名<TAB>双页(0/1)<TAB>右页优先(0/1)<TAB>长边上限<TAB>分割比例<TAB>已分割(0/1)<TAB>扫描效果<TAB>自动裁边(0/1)`
+ * （最后两列见 [OptionFields]，旧记录没有，按不增强、未裁边解读）
  *
  * - 已分割 = 1：该版本在页序中的页是用这行参数从原图处理出来的，按 [CaptureGroups] 的逻辑页序号
  *   （1 起，按处理器输出顺序；右页优先时 1 是右页）即可从原图还原同一页。
@@ -48,7 +49,10 @@ object CaptureOriginals {
             val rev = p[1].toLongOrNull()?.takeIf { it >= 0 } ?: continue
             val maxEdge = p[5].toIntOrNull()?.takeIf { it >= 0 } ?: continue
             val splitAt = p[6].toFloatOrNull()?.takeIf { it > 0f && it < 1f } ?: 0.5f
-            val r = Record(p[0], rev, p[2], ProcessOptions(p[3] == "1", p[4] == "1", maxEdge, splitAt), p[7] == "1")
+            val options = OptionFields.decode(
+                ProcessOptions(p[3] == "1", p[4] == "1", maxEdge, splitAt), p.getOrNull(8), p.getOrNull(9)
+            )
+            val r = Record(p[0], rev, p[2], options, p[7] == "1")
             out[keyOf(r.captureId, r.revision)] = r
         }
         return out
@@ -60,7 +64,7 @@ object CaptureOriginals {
             listOf(
                 r.captureId, r.revision.toString(), r.file, flag(o.splitSpread), flag(o.rightFirst),
                 o.maxEdge.toString(), o.splitAt.toString(), flag(r.derived)
-            ).joinToString("\t", postfix = "\n")
+            ).plus(OptionFields.encode(o)).joinToString("\t", postfix = "\n")
         }
 
     fun put(records: Map<String, Record>, record: Record): Map<String, Record> =

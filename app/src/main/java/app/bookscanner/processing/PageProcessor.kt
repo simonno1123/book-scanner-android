@@ -30,8 +30,27 @@ data class ProcessOptions(
     /** 保存时长边上限（像素），0 表示不缩放。 */
     val maxEdge: Int,
     /** 双页分割位置：输出图从左往右的比例，(0,1)，默认 0.5 为正中。仅 splitSpread 时有效。 */
-    val splitAt: Float = 0.5f
+    val splitAt: Float = 0.5f,
+    /** 扫描效果（BE-05）：成品的颜色增强方式。默认彩色增强（保留红色印章）。 */
+    val scanMode: ScanMode = ScanMode.COLOR,
+    /** 自动裁边（BE-05）：有把握时裁掉纸张以外的内容并拉正；没把握时保留整幅并标为待复核。负责人要求默认开启。 */
+    val autoCrop: Boolean = true
 )
+
+/**
+ * 成品的扫描效果（BE-05）。只调颜色与亮度，不裁切内容。
+ * ORIGINAL 为不增强：BE-05 接入前的成品、旧数据记录都按 ORIGINAL 解读。
+ */
+enum class ScanMode {
+    /** 不增强，保持照片原色。 */
+    ORIGINAL,
+    /** 彩色增强：去阴影、纸张提白、文字加深，保留印章等彩色内容。 */
+    COLOR,
+    /** 灰度增强。 */
+    GRAY,
+    /** 黑白（二值化），最接近传统扫描件，文件最小。 */
+    BW
+}
 
 object PageProcessors {
     /** App 使用的处理器。后端实现接入后在这里替换。 */

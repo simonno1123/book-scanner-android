@@ -9,7 +9,8 @@ import app.bookscanner.processing.ProcessOptions
  *
  * 拍照后先把正向原图存为一页"占位页"（状态 queued）并登记任务，再在后台逐个处理；
  * 处理完成后，成品按逻辑页原位替换占位页。任务存于书目录下的 queue.txt，一行一个：
- * `占位页文件名<TAB>captureId<TAB>revision<TAB>双页(0/1)<TAB>右页优先(0/1)<TAB>长边上限<TAB>分割比例<TAB>重新处理(0/1)<TAB>被替换的页(以 | 分隔)`
+ * `占位页文件名<TAB>captureId<TAB>revision<TAB>双页(0/1)<TAB>右页优先(0/1)<TAB>长边上限<TAB>分割比例<TAB>重新处理(0/1)<TAB>被替换的页(以 | 分隔)<TAB>扫描效果<TAB>自动裁边(0/1)`
+ * （最后两列见 [OptionFields]，旧记录没有）
  *
  * 一个占位页同时只有一个任务。任务是否仍有效（[isCurrent]）以"占位页还在页序中、
  * 且队列里登记的正是这一版本"为准：撤销、删除、重拍或重启恢复后，旧任务的结果一律丢弃。
@@ -44,7 +45,9 @@ object CaptureQueue {
             val rev = p[2].toLongOrNull()?.takeIf { it >= 0 } ?: continue
             val maxEdge = p[5].toIntOrNull()?.takeIf { it >= 0 } ?: continue
             val splitAt = p[6].toFloatOrNull()?.takeIf { it > 0f && it < 1f } ?: 0.5f
-            val options = ProcessOptions(p[3] == "1", p[4] == "1", maxEdge, splitAt)
+            val options = OptionFields.decode(
+                ProcessOptions(p[3] == "1", p[4] == "1", maxEdge, splitAt), p.getOrNull(9), p.getOrNull(10)
+            )
             val replaced = p.getOrNull(8).orEmpty().split('|').map { it.trim() }.filter { it.isNotEmpty() }
             out[p[0]] = Job(p[0], p[1], rev, options, p[7] == "1", replaced)
         }
@@ -57,7 +60,7 @@ object CaptureQueue {
             listOf(
                 j.file, j.captureId, j.revision.toString(), flag(o.splitSpread), flag(o.rightFirst),
                 o.maxEdge.toString(), o.splitAt.toString(), flag(j.reprocess), j.replaced.joinToString("|")
-            ).joinToString("\t", postfix = "\n")
+            ).plus(OptionFields.encode(o)).joinToString("\t", postfix = "\n")
         }
 
     /** 登记任务；同一占位页的旧任务被替换（旧任务随之失效）。 */
