@@ -1,6 +1,8 @@
 package app.bookscanner
 
 import android.content.Context
+import app.bookscanner.processing.ProcessOptions
+import app.bookscanner.processing.ScanMode
 
 /** 持久化的扫描设置。 */
 class ScanSettings(context: Context) {
@@ -43,6 +45,20 @@ class ScanSettings(context: Context) {
         get() = prefs.getBoolean("sound", true)
         set(v) = prefs.edit().putBoolean("sound", v).apply()
 
+    /** 扫描效果（BE-05 / C-09），默认彩色增强。 */
+    var scanMode: ScanMode
+        get() = modeOf(prefs.getString("scan_mode", null))
+        set(v) = prefs.edit().putString("scan_mode", v.name).apply()
+
+    /** 自动裁边（BE-05 / C-09），负责人要求默认开启。 */
+    var autoCrop: Boolean
+        get() = prefs.getBoolean("auto_crop", true)
+        set(v) = prefs.edit().putBoolean("auto_crop", v).apply()
+
+    /** 拍摄和重新处理使用的处理选项（当前设置的快照）。 */
+    fun processOptions(): ProcessOptions =
+        ProcessOptions(splitSpread, rightFirst, maxEdge, splitAt, scanMode, autoCrop)
+
     /** 灵敏度 → 帧间差值阈值（1 → 18.4，10 → 4.0）。 */
     val motionThreshold: Float get() = 20f - sensitivity * 1.6f
 
@@ -51,6 +67,20 @@ class ScanSettings(context: Context) {
 
     companion object {
         val RESOLUTIONS = intArrayOf(1600, 2400, 3200, 0)
+        /** 设置中的扫描效果顺序（与界面单选按钮一致）。 */
+        val SCAN_MODES = listOf(ScanMode.COLOR, ScanMode.GRAY, ScanMode.BW, ScanMode.ORIGINAL)
+
+        /** 存储值 → 扫描效果；没有或无法识别时为默认的彩色增强。 */
+        fun modeOf(stored: String?): ScanMode =
+            ScanMode.values().find { it.name == stored } ?: ScanMode.COLOR
+
+        fun scanModeLabel(mode: ScanMode): String = when (mode) {
+            ScanMode.COLOR -> "彩色（保留印章）"
+            ScanMode.GRAY -> "灰度"
+            ScanMode.BW -> "黑白（最像扫描件）"
+            ScanMode.ORIGINAL -> "原色（不增强）"
+        }
+
         fun resolutionLabel(idx: Int): String =
             if (RESOLUTIONS[idx] == 0) "原图" else "${RESOLUTIONS[idx]} 像素"
     }
