@@ -155,6 +155,16 @@ class MainActivity : AppCompatActivity() {
             if (uri != null) export(uri, pdf = true)
         }
 
+    private val createOriginalsZip =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+            if (uri != null) exportOriginals(uri)
+        }
+
+    private val createDiagnostics =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            if (uri != null) exportDiagnostics(uri)
+        }
+
     private val createZip =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
             if (uri != null) export(uri, pdf = false)
@@ -169,6 +179,7 @@ class MainActivity : AppCompatActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setupEdgeToEdge()
 
+        CrashLog.install(filesDir, deviceLine())
         settings = ScanSettings(this)
         books = BookStore(this)
         book = books.current()
@@ -207,6 +218,7 @@ class MainActivity : AppCompatActivity() {
 
         shutter.load(MediaActionSound.SHUTTER_CLICK)
         ProcessingQueue.listener = onProcessedListener
+        offerCrashReport()
         resumeQueue(store)
         refreshPages()
 
@@ -530,6 +542,7 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 2, 1, "书架")
         menu.menu.add(0, 3, 2, "扫描设置")
         menu.menu.add(0, 5, 3, "全书换风格")
+        menu.menu.add(0, 6, 4, "导出诊断日志")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> toggleTorch()
@@ -537,6 +550,7 @@ class MainActivity : AppCompatActivity() {
                 3 -> showSettings()
                 4 -> showReview()
                 5 -> chooseBookStyle()
+                6 -> createDiagnostics.launch("BookScanner诊断_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) + ".txt")
             }
             true
         }
@@ -1200,10 +1214,11 @@ class MainActivity : AppCompatActivity() {
         val name = safeFileName(book.name) + "_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         MaterialAlertDialogBuilder(this)
             .setTitle("导出 ${pages.size} 页为")
-            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF（离线中文识别）")) { _, which ->
+            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF（离线中文识别）", "原始照片（ZIP，未经处理）")) { _, which ->
                 when (which) {
                     0 -> createPdf.launch("$name.pdf")
                     1 -> createZip.launch("$name.zip")
+                    3 -> createOriginalsZip.launch("${name}_原始照片.zip")
                     2 -> MaterialAlertDialogBuilder(this)
                         .setTitle("为本次导出识别文字")
                         .setMessage("使用随包 ML Kit 在本机逐页识别，应用无联网权限。可搜索文字可能有误，请核对原图。识别比普通导出耗时更长。")
@@ -1213,6 +1228,80 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .show()
+    }
+
+    /** 导出原始照片：拍摄时保存的正向原图（未裁边、未增强），用于对比效果和排查问题。 */
+    private fun exportOriginals(uri: Uri) {
+        val pages = exportSnapshot
+        val target = store
+        if (pages.isEmpty()) return
+        exporting = true
+        binding.statusText.text = "正在导出原始照片…"
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val files = target.originalFiles(pages)
+                    check(files.isNotEmpty()) { "这些页没有保存原始照片（v1.1.99 之前拍摄的页没有原图）" }
+                    val out = contentResolver.openOutputStream(uri) ?: error("无法写入所选位置")
+                    out.use { os ->
+                        Exporter.writeZip(files, os, { done ->
+                            runOnUiThread { binding.statusText.text = "正在导出原始照片 $done/${files.size}" }
+                        }, "photo")
+                    }
+                    files.size
+                }.onFailure { runCatching { DocumentsContract.deleteDocument(contentResolver, uri) } }
+            }
+            exporting = false
+            exportSnapshot = emptyList()
+            updateStatusIdle()
+            result.onSuccess { n -> toast("已导出 $n 张原始照片") }
+                .onFailure { toast("导出原始照片失败：${it.message ?: it.javaClass.simpleName}") }
+        }
+    }
+
+    // ---------------------------------------------------------------- 诊断日志
+
+    private fun deviceLine(): String {
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+        return "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} / Android ${android.os.Build.VERSION.RELEASE}" +
+            " (API ${android.os.Build.VERSION.SDK_INT}) / BookScanner $version"
+    }
+
+    /** 启动时发现上次以来有新的崩溃记录：提示导出诊断日志。 */
+    private fun offerCrashReport() {
+        val prefs = getSharedPreferences("crash", MODE_PRIVATE)
+        val seen = prefs.getLong("seen", 0L)
+        val logs = CrashLog.logs(filesDir)
+        val fresh = CrashLog.newerThan(logs, seen)
+        if (logs.isNotEmpty()) prefs.edit().putLong("seen", System.currentTimeMillis()).apply()
+        if (fresh == 0) return
+        MaterialAlertDialogBuilder(this)
+            .setTitle("上次 App 意外退出")
+            .setMessage("已在本机记录出错位置（共 $fresh 次，不含页面内容）。可以导出诊断日志发给开发者排查；以后也可在「更多 → 导出诊断日志」导出。")
+            .setPositiveButton("导出") { _, _ ->
+                createDiagnostics.launch("BookScanner诊断_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) + ".txt")
+            }
+            .setNegativeButton("以后再说", null)
+            .show()
+    }
+
+    private fun exportDiagnostics(uri: Uri) {
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val rt = Runtime.getRuntime()
+                    val header = "BookScanner 诊断日志\n设备：${deviceLine()}\n" +
+                        "内存：已用 ${(rt.totalMemory() - rt.freeMemory()) shr 20} MB / 上限 ${rt.maxMemory() shr 20} MB\n" +
+                        "可用存储：${filesDir.usableSpace shr 20} MB\n" +
+                        "设置：扫描效果 ${settings.scanMode}，自动裁边 ${settings.autoCrop}，双页 ${settings.splitSpread}，" +
+                        "分辨率上限 ${settings.maxEdge}"
+                    val out = contentResolver.openOutputStream(uri) ?: error("无法写入所选位置")
+                    out.use { it.write(CrashLog.report(header, CrashLog.logs(filesDir)).toByteArray()) }
+                }
+            }
+            result.onSuccess { toast("诊断日志已导出") }
+                .onFailure { toast("导出失败：${it.message ?: it.javaClass.simpleName}") }
+        }
     }
 
     private fun export(uri: Uri, pdf: Boolean, searchable: Boolean = false) {
