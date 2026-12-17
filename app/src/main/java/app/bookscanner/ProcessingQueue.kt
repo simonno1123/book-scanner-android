@@ -1,6 +1,9 @@
 package app.bookscanner
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import app.bookscanner.processing.OriginalCorrection
+import app.bookscanner.processing.ScanMode
 import app.bookscanner.processing.DefaultPageProcessor
 import app.bookscanner.processing.PageImaging
 import app.bookscanner.processing.PageOutcome
@@ -125,6 +128,85 @@ object ProcessingQueue {
             return Result(store, job, files = files, flagged = flagged)
         } catch (t: Throwable) {
             return fail(store, job, "保存失败：" + (t.message ?: t.javaClass.simpleName))
+        }
+    }
+
+    // ------------------------------------------------------------ 拍后换风格（C-10）
+
+    /** 一个换风格单位的结果：files 为空表示未替换（原因见 error），olds 为被替换（已备份）的页。 */
+    data class RestyleResult(
+        val store: PageStore,
+        val target: Restyle.Target,
+        val olds: List<File>,
+        val files: List<File>,
+        val error: String? = null
+    )
+
+    /**
+     * 在处理线程上逐个单位换风格（与拍摄处理共用同一串行线程，不会同时占用两份大图内存）。
+     * onEach、onDone 在处理线程回调；onDone 在全部单位之后调用。
+     */
+    fun restyle(
+        store: PageStore,
+        targets: List<Restyle.Target>,
+        mode: ScanMode,
+        onEach: (RestyleResult) -> Unit,
+        onDone: () -> Unit
+    ) {
+        for (t in targets) executor.execute { onEach(runRestyle(store, t, mode)) }
+        executor.execute { onDone() }
+    }
+
+    private fun runRestyle(store: PageStore, target: Restyle.Target, mode: ScanMode): RestyleResult {
+        val olds = target.pages.map { store.file(it) }
+        fun none(why: String) = RestyleResult(store, target, olds, emptyList(), why)
+        val outputs = mutableListOf<Bitmap>()
+        val staged = mutableListOf<PageStore.Staged>()
+        try {
+            val stillValid: () -> Boolean
+            if (target.corrected) {
+                // 已校正页：按保存的确认边界从原图重新渲染（BE-06），不再自动裁边
+                val saved = OriginalCorrection.openSaved(store, olds[0], target.expected[0]) { it.frame }
+                    ?: return none("缺少原图或校正边界")
+                val rt = Runtime.getRuntime()
+                val budget = PageCorrections.budget(rt.maxMemory(), rt.totalMemory() - rt.freeMemory())
+                val out = saved.render(mode, budget) ?: return none("内存不足或页面已变化")
+                val (w, h) = PageCorrections.scaledSize(out.width, out.height, saved.maxEdge)
+                outputs += if (w != out.width || h != out.height) {
+                    Bitmap.createScaledBitmap(out, w, h, true).also { out.recycle() }
+                } else out
+                stillValid = { saved.isCurrent() }
+            } else {
+                // 未校正页：用原图按原参数、新风格整组重新处理；自动裁边对同一原图结果确定
+                val original = store.originalOf(olds[0])?.takeIf { it.derived } ?: return none("没有可用原图")
+                val src = BitmapFactory.decodeFile(original.file.absolutePath) ?: return none("无法读取原图")
+                val all = try {
+                    processor.process(src, original.options.copy(scanMode = mode))
+                } catch (t: Throwable) {
+                    src.recycle()
+                    return none("处理失败：" + (t.message ?: t.javaClass.simpleName))
+                }
+                val picked = target.expected.map { all.getOrNull(it.slot - 1) }
+                all.forEach { b -> if (b !== src && picked.none { it === b }) b.recycle() }
+                if (picked.none { it === src }) src.recycle()
+                if (picked.any { it == null }) {
+                    picked.forEach { b -> b?.recycle() }
+                    return none("处理结果页数与原拍摄不一致")
+                }
+                picked.forEach { outputs += it!! }
+                stillValid = { store.originalOf(olds[0]) == original }
+            }
+            for (bmp in outputs) staged += store.stage(bmp)
+            val files = store.commitRestyle(target, staged.toList(), mode, stillValid)
+            staged.clear() // 已提交或已由提交方丢弃
+            return if (files == null) none("页面在处理期间已变化") else RestyleResult(store, target, olds, files)
+        } catch (_: OutOfMemoryError) {
+            return none("内存不足")
+        } catch (t: Throwable) {
+            return none(t.message ?: t.javaClass.simpleName)
+        } finally {
+            staged.forEach { store.discard(it) }
+            outputs.forEach { it.recycle() }
         }
     }
 

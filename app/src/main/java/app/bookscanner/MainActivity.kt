@@ -52,6 +52,8 @@ import app.bookscanner.processing.PageAction
 import app.bookscanner.processing.PageImaging
 import app.bookscanner.processing.PageStatus
 import app.bookscanner.processing.ProcessOptions
+import app.bookscanner.processing.PageProcessors
+import app.bookscanner.processing.ScanMode
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -112,10 +114,16 @@ class MainActivity : AppCompatActivity() {
         val store: PageStore,
         val captureId: String,
         val revision: Long,
-        val replaced: List<File>
+        val replaced: List<File>,
+        /** 换风格（C-10）等一次替换多组的操作：直接记下新页，不按 captureId 查找。 */
+        val files: List<File>? = null
     )
 
     private var nextShot: NextShot? = null
+
+    /** 正在换风格（C-10）的页，缩略图显示"处理中"。只在内存中记录：中途退出时未换的页保持原样。 */
+    private val restyling = mutableSetOf<String>()
+    private var restylingStore: PageStore? = null
     private var lastShot: LastShot? = null
     private val shutter = MediaActionSound()
 
@@ -521,16 +529,180 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 1, 0, if (torchOn) "关闭补光" else "打开补光")
         menu.menu.add(0, 2, 1, "书架")
         menu.menu.add(0, 3, 2, "扫描设置")
+        menu.menu.add(0, 5, 3, "全书换风格")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> toggleTorch()
                 2 -> showBookshelf()
                 3 -> showSettings()
                 4 -> showReview()
+                5 -> chooseBookStyle()
             }
             true
         }
         menu.show()
+    }
+
+    // ---------------------------------------------------------------- 拍后换风格（C-10）
+
+    /** 单页换风格：先显示该页四种风格的小样（从原图生成），点选后整组（双页拍摄的两页）一起换。 */
+    private fun showStyles(index: Int, page: File) {
+        if (store.isPending(page) || (restylingStore === store && page.name in restyling)) {
+            return toast("此页正在处理，请稍候")
+        }
+        val target = store
+        val current = target.styleOf(page)
+        val corrected = target.isCorrected(page)
+        val dp = resources.displayMetrics.density
+        var dialog: androidx.appcompat.app.AlertDialog? = null
+        val images = HashMap<ScanMode, ImageView>()
+        val grid = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding((16 * dp).roundToInt(), (8 * dp).roundToInt(), (16 * dp).roundToInt(), 0)
+        }
+        ScanSettings.SCAN_MODES.chunked(2).forEach { row ->
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (mode in row) {
+                val image = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    setBackgroundColor(0x22000000)
+                }
+                images[mode] = image
+                val label = TextView(this).apply {
+                    gravity = android.view.Gravity.CENTER
+                    text = Restyle.label(mode) + if (mode == current) "（当前）" else ""
+                    setPadding(0, (4 * dp).roundToInt(), 0, (8 * dp).roundToInt())
+                }
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding((4 * dp).roundToInt(), 0, (4 * dp).roundToInt(), 0)
+                    addView(image, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (150 * dp).roundToInt()))
+                    addView(label)
+                    isClickable = true
+                    setOnClickListener {
+                        dialog?.dismiss()
+                        if (mode == current) toast("此页已是「${Restyle.label(mode)}」")
+                        else startRestyle(target, listOf(page), mode)
+                    }
+                }
+                line.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            grid.addView(line)
+        }
+        val note = if (corrected) "此页已手动校正，按确认的边界从原图重新生成（无小样）。"
+        else "从原图重新生成，双页拍摄的两页一起换；可点「撤销」恢复。"
+        grid.addView(TextView(this).apply { text = note })
+        dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("第 ${index + 1} 页 · 选择风格")
+            .setView(android.widget.ScrollView(this).apply { addView(grid) })
+            .setNeutralButton("应用到全书…") { _, _ -> chooseBookStyle() }
+            .setNegativeButton("取消", null)
+            .show()
+        if (corrected) return
+        lifecycleScope.launch {
+            val previews = withContext(Dispatchers.Default) { stylePreviews(target, page) }
+            if (isDestroyed || dialog?.isShowing != true) return@launch
+            if (previews.isEmpty()) {
+                toast(if (current == null) "此页没有可用原图（旧版拍摄或处理失败页），不能换风格" else "小样生成失败，仍可直接选择")
+            }
+            for ((mode, bmp) in previews) images[mode]?.setImageBitmap(bmp)
+        }
+    }
+
+    /** 从原图缩小后生成四种风格的小样（只用于预览，与成品的裁边可能略有差别）。 */
+    private fun stylePreviews(target: PageStore, page: File): Map<ScanMode, Bitmap> {
+        val original = target.originalOf(page)?.takeIf { it.derived } ?: return emptyMap()
+        val slot = target.groups()[page.name]?.slot ?: return emptyMap()
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(original.file.absolutePath, bounds)
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 1200) sample *= 2
+        val decoded: Bitmap? = try {
+            BitmapFactory.decodeFile(original.file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+        val src = decoded ?: return emptyMap()
+        val processor = PageProcessors.create()
+        val out = LinkedHashMap<ScanMode, Bitmap>()
+        for (mode in ScanSettings.SCAN_MODES) {
+            val pages = try {
+                processor.process(src, original.options.copy(scanMode = mode, maxEdge = 480))
+            } catch (_: Throwable) {
+                emptyList()
+            }
+            pages.forEachIndexed { i, b ->
+                if (i == slot - 1) out[mode] = b else if (b !== src) b.recycle()
+            }
+        }
+        if (out.values.none { it === src }) src.recycle()
+        return out
+    }
+
+    /** 全书换风格：选定后所有可换的页在后台逐组重新生成，并作为之后新拍页的默认风格。 */
+    private fun chooseBookStyle() {
+        val target = store
+        if (target.pages().isEmpty()) return toast("还没有页面")
+        val modes = ScanSettings.SCAN_MODES
+        val labels = modes.map { m -> Restyle.label(m) + if (m == settings.scanMode) "（新拍默认）" else "" }.toTypedArray()
+        MaterialAlertDialogBuilder(this)
+            .setTitle("《${book.name}》全书换风格")
+            .setItems(labels) { _, which ->
+                val mode = modes[which]
+                settings.scanMode = mode
+                startRestyle(target, target.pages(), mode)
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
+    private fun startRestyle(target: PageStore, pages: List<File>, mode: ScanMode) {
+        if (restyling.isNotEmpty()) return toast("上一次换风格还在进行，请稍候")
+        val plan = target.restylePlan(pages, mode)
+        val skippedText = Restyle.describe(plan.skipped)
+        if (plan.targets.isEmpty()) {
+            return toast(if (skippedText.isEmpty()) "没有需要换风格的页" else "没有换风格：$skippedText")
+        }
+        // 只保留这一次的备份，便于一次撤销
+        target.purgeBackups()
+        lastShot = null
+        restylingStore = target
+        restyling += plan.targets.flatMap { it.pages }
+        refreshPages()
+        val name = Restyle.label(mode)
+        toast("正在换为「$name」：${plan.pageCount} 页" + if (skippedText.isEmpty()) "" else "（$skippedText）")
+        val olds = mutableListOf<File>()
+        val news = mutableListOf<File>()
+        var failed = 0
+        ProcessingQueue.restyle(target, plan.targets, mode,
+            onEach = { r ->
+                runOnUiThread {
+                    restyling -= r.target.pages.toSet()
+                    if (r.files.isEmpty()) failed += r.olds.size
+                    else {
+                        olds += r.olds
+                        news += r.files
+                    }
+                    if (!isDestroyed && target === store) refreshPages()
+                }
+            },
+            onDone = {
+                runOnUiThread {
+                    restyling.clear()
+                    restylingStore = null
+                    if (isDestroyed) return@runOnUiThread
+                    if (news.isNotEmpty() && lastShot == null) {
+                        lastShot = LastShot(target, "", 0, olds.toList(), news.toList())
+                    }
+                    if (target === store) refreshPages()
+                    toast(
+                        "已换为「$name」：${news.size} 页" +
+                            (if (failed > 0) "，$failed 页未换（保留原样）" else "") +
+                            (if (news.isNotEmpty()) "。不满意可点「撤销」" else "")
+                    )
+                }
+            }
+        )
     }
 
     // ---------------------------------------------------------------- 页面管理
@@ -538,9 +710,11 @@ class MainActivity : AppCompatActivity() {
     private fun refreshPages(scrollToEnd: Boolean = false) {
         val pages = store.pages()
         val marks = store.marks()
-        adapter.submit(pages, marks.mapValues { it.value.status })
+        val statuses = marks.mapValues { it.value.status }.toMutableMap()
+        if (restylingStore === store) restyling.forEach { statuses[it] = PageStatus.PROCESSING }
+        adapter.submit(pages, statuses)
         val flagged = pages.count { marks[it.name]?.status.let { s -> s == PageStatus.REVIEW || s == PageStatus.FAILED } }
-        val pending = pages.count { marks[it.name]?.status.let { s -> s == PageStatus.QUEUED || s == PageStatus.PROCESSING } }
+        val pending = pages.count { statuses[it.name].let { s -> s == PageStatus.QUEUED || s == PageStatus.PROCESSING } }
         binding.pageCount.text = "《${book.name}》${pages.size} 页" +
             (if (pending > 0) " · $pending 页处理中" else "") +
             (if (flagged > 0) " · $flagged 页待复核" else "")
@@ -551,7 +725,9 @@ class MainActivity : AppCompatActivity() {
     private fun undoLast() {
         val shot = lastShot?.takeIf { it.store === store }
         lastShot = null
-        val files = shot?.let { store.filesOf(it.captureId, it.revision) }.orEmpty()
+        val files = shot?.let { s ->
+            s.files?.filter { store.indexOf(it) >= 0 } ?: store.filesOf(s.captureId, s.revision)
+        }.orEmpty()
         if (shot == null || files.isEmpty()) {
             val last = store.pages().lastOrNull() ?: return toast("还没有页面")
             store.delete(last)
@@ -584,12 +760,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun pageActions(index: Int, page: File) {
         val count = store.pages().size
-        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页")
+        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）")
         MaterialAlertDialogBuilder(this)
             .setTitle("第 ${index + 1} 页")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> chooseRetake(index, page)
+                    5 -> showStyles(index, page)
                     1 -> {
                         if (detector.isRunning) setAuto(false)
                         setNextShot(NextShot.Insert(store, index))
@@ -832,7 +1009,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     val (w, h) = PageCorrections.scaledSize(out.width, out.height, draft.maxEdge)
                     if (w != out.width || h != out.height) scaled = Bitmap.createScaledBitmap(out, w, h, true)
-                    val file = target.applyCorrection(page, expected, scaled, { correction.isCurrent() })
+                    val file = target.applyCorrection(page, expected, scaled, { correction.isCurrent() }, frame)
                     file to (if (file == null) "页面在校正期间已变化，结果已丢弃" else null)
                 } catch (e: Exception) {
                     null to "保存校正结果失败（${e.message ?: e.javaClass.simpleName}），已保留原页"

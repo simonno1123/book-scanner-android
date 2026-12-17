@@ -1,5 +1,7 @@
 package app.bookscanner
 
+import app.bookscanner.backend.PaperFrame
+import app.bookscanner.processing.SavedFrameFields
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -14,11 +16,13 @@ import kotlin.math.roundToInt
  * - 新版本不登记原图（原图记录不改写），并记入 corrections.txt：已校正的成品不能再当作原始坐标预览，
  *   如需重新校正请先撤销。
  *
- * corrections.txt 一行一页：`文件名<TAB>captureId<TAB>校正前版本`。
+ * corrections.txt 一行一页：`文件名<TAB>captureId<TAB>校正前版本`，C-10 起再追加已确认边界的十列
+ * （tl.x tl.y tr.x tr.y br.x br.y bl.x bl.y topBow bottomBow，见 SavedFrameFields），供拍后换风格（BE-06）
+ * 按同一边界从原图重新渲染。旧记录没有这十列：仍算已校正，但不能换风格，绝不猜框。
  */
 object PageCorrections {
 
-    data class Record(val captureId: String, val fromRevision: Long) {
+    data class Record(val captureId: String, val fromRevision: Long, val frame: PaperFrame? = null) {
         init {
             require(captureId.isNotBlank() && fromRevision >= 0)
         }
@@ -31,13 +35,17 @@ object PageCorrections {
             val p = line.split('\t').map { it.trim() }
             if (p.size < 3 || p[0].isEmpty() || p[1].isEmpty()) continue
             val rev = p[2].toLongOrNull()?.takeIf { it >= 0 } ?: continue
-            out[p[0]] = Record(p[1], rev)
+            val frame = if (p.size >= 13) SavedFrameFields.decode(p.subList(3, 13)) else null
+            out[p[0]] = Record(p[1], rev, frame)
         }
         return out
     }
 
     fun serialize(records: Map<String, Record>): String =
-        records.entries.joinToString("") { (name, r) -> "$name\t${r.captureId}\t${r.fromRevision}\n" }
+        records.entries.joinToString("") { (name, r) ->
+            (listOf(name, r.captureId, r.fromRevision.toString()) +
+                (r.frame?.let { SavedFrameFields.encode(it) } ?: emptyList())).joinToString("\t", postfix = "\n")
+        }
 
     /** 该拍摄的下一个可用版本：组记录、原图记录、队列任务中出现过的最大版本加一。 */
     fun nextRevision(
@@ -70,9 +78,14 @@ object PageCorrections {
         return CaptureGroups.Entry(expected.captureId, revision, expected.slot)
     }
 
-    /** 记录一次校正。 */
-    fun put(records: Map<String, Record>, newPage: String, expected: CaptureGroups.Entry): Map<String, Record> =
-        LinkedHashMap(records).apply { put(newPage, Record(expected.captureId, expected.revision)) }
+    /** 记录一次校正；frame 为用户确认并实际用于渲染的边界。 */
+    fun put(
+        records: Map<String, Record>,
+        newPage: String,
+        expected: CaptureGroups.Entry,
+        frame: PaperFrame? = null
+    ): Map<String, Record> =
+        LinkedHashMap(records).apply { put(newPage, Record(expected.captureId, expected.revision, frame)) }
 
     /** 按当次处理的长边上限缩小校正结果；maxEdge 为 0 或已不超出时原样返回。 */
     fun scaledSize(width: Int, height: Int, maxEdge: Int): Pair<Int, Int> {

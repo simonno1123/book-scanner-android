@@ -31,7 +31,7 @@ Claude 与 Codex 共用的任务看板，**状态以本文件为准**。开始�
 | C-07 | 原图保留（BE-03b 前置）：处理后独立留存正向原图，按拍摄组与版本取回原图及当次分割参数 | 完成 | PR #16 · claude/keep-originals · 原图存 `o_<captureId>.jpg`、记录存 `originals.txt`；`PageStore.original(captureId, revision)` / `originalOf(page)` 只读查询；重新处理不改写原图；页删除、备份清除、撤销重拍后不再引用的原图自动清理；旧页返回 null。应 #15 中 Codex 的请求 |
 | C-08 | 复核页校正预览、明确确认及可撤销保存 | 完成 | PR #19 · claude/review-correction · 「待复核 → 校正边界」预览建议框、拖四角与上下边中点、确认后才调用 `OriginalCorrection.render`；`PageStore.applyCorrection` 锁内复核版本后原位替换（同 captureId 与逻辑页序号、新版本），原页备份可撤销，原图不改写；已校正页记入 `corrections.txt`，需撤销后才能再校正。真机待测 |
 | C-09 | 扫描设置：扫描效果（彩色 / 灰度 / 黑白 / 原色）与自动裁边开关，默认彩色、开启 | 完成 | PR #22 · claude/scan-settings · 「扫描设置」新增扫描效果单选与自动裁边开关，存于 ScanSettings；拍摄与复核重新处理都用 `settings.processOptions()`；手动校正沿用原图记录的模式。真机待测 |
-| C-10 | 拍后切换成品风格（扫描件 / 灰度 / 黑白 / 原图）：单页、同组、整本书；从原图重新生成，可撤销 | 待办 | 见 OFFLINE_SCAN.md「C-10 / BE-06」。不依赖 BE-06 的部分（未手动校正的页）可先做；已校正页请接 PR #24 的 openSaved，并从确认校正时起保存边界，旧记录无边界时跳过 |
+| C-10 | 拍后切换成品风格（扫描件 / 灰度 / 黑白 / 原图）：单页、同组、整本书；从原图重新生成，可撤销 | 完成 | PR #25 · claude/restyle · 页面操作「换风格」显示四种风格小样（从缩小原图生成），点选后整组（双页两页）从原图重新处理；「更多 → 全书换风格」批量逐组后台处理并设为新拍默认；已校正页按 `corrections.txt` 保存的确认边界调用 `openSaved` 重新渲染；排队中、无原图、旧校正缺边界、已是该风格的页跳过并提示；一次撤销恢复整批。真机待测 |
 
 ## 需要负责人（simonno1123）
 
