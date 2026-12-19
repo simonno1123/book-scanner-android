@@ -2,6 +2,8 @@ package app.bookscanner.processing
 
 import android.graphics.Bitmap
 import app.bookscanner.backend.AutoCrop
+import app.bookscanner.backend.DetectedCrop
+import app.bookscanner.backend.PageDetector
 import app.bookscanner.backend.PaperAnalysis
 import app.bookscanner.backend.PaperFrame
 import app.bookscanner.backend.PaperIssue
@@ -38,6 +40,24 @@ object PageImaging {
         val seam = seamLeft?.let { if (it) 0 else w - 1 }
         val report = PaperAnalysis.inspectSplit(luma, w, h, seam)
         return report to if (autoCrop) AutoCrop.choose(luma, w, h, report, seam) else null
+    }
+
+    /**
+     * V-01b：现有自动裁边没把握时，再用书页检测器找纸张。返回 null 表示仍没把握（保留整页）。
+     * 先缩小到长边 800 再取像素，避免整张大图占用内存。坐标与 [analyze] 相同（本区域内归一化）。
+     */
+    fun detect(page: Bitmap, seamLeft: Boolean?): PaperFrame? {
+        val scale = minOf(1.0, 800.0 / maxOf(page.width, page.height))
+        val w = (page.width * scale).roundToInt()
+        val h = (page.height * scale).roundToInt()
+        if (minOf(w, h) < 64) return null
+        val small = if (scale < 1.0) Bitmap.createScaledBitmap(page, w, h, true) else page
+        val argb = try {
+            IntArray(w * h).also { small.getPixels(it, 0, w, 0, 0, w, h) }
+        } finally {
+            if (small !== page) small.recycle()
+        }
+        return DetectedCrop.accept(PageDetector.detect(argb, w, h), seamLeft)
     }
 
     /** Confirmed or conservatively validated geometry. Null means keep the input for review.

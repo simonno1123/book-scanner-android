@@ -993,7 +993,8 @@ class MainActivity : AppCompatActivity() {
             ?: return CorrectionDraft(error = "页面已变化或正在处理，请稍后重新打开待复核列表")
         val preview = correction.preview() ?: return CorrectionDraft(error = "无法读取此页图片")
         val suggestion = try {
-            PageImaging.inspect(preview).frame
+            // V-01b：现有检测找不到时，再用书页检测器给出建议框（仍需用户确认）
+            PageImaging.inspect(preview).frame ?: PageImaging.detect(preview, null)
         } catch (_: Exception) {
             null
         }
