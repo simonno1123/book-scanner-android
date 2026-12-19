@@ -3,6 +3,7 @@ package app.bookscanner.processing
 import android.graphics.Bitmap
 import app.bookscanner.PageCorrections
 import app.bookscanner.backend.PaperFrame
+import app.bookscanner.backend.PaperIssue
 import app.bookscanner.backend.PaperReport
 
 internal data class ScannedPage(val bitmap: Bitmap, val quality: PageOutcome)
@@ -15,6 +16,19 @@ internal fun scanQuality(report: PaperReport, autoCrop: Boolean, cropped: Boolea
     return initial
 }
 
+/** 检测器裁出的页：始终待复核，并保留原有的画质提示。 */
+internal fun detectedQuality(report: PaperReport): PageOutcome {
+    val extra = report.issues.filter { it != PaperIssue.BOUNDARY }.map {
+        when (it) {
+            PaperIssue.BLUR -> "疑似模糊"
+            PaperIssue.GLARE -> "疑似反光"
+            PaperIssue.OCCLUSION -> "疑似遮挡"
+            PaperIssue.BOUNDARY -> ""
+        }
+    }
+    return PageOutcome.Review((listOf("已按检测到的书页裁边，请核对边界") + extra).joinToString("、"))
+}
+
 /** Run quality checks before whitening: synthetic white is not camera glare. */
 internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?): ScannedPage {
     val fallback = PageOutcome.Review("内存不足，已保留未处理整页")
@@ -22,8 +36,19 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?)
         val rt = Runtime.getRuntime()
         val budget = PageCorrections.budget(rt.maxMemory(), rt.totalMemory() - rt.freeMemory())
         if (budget < 1024 * 1024) return ScannedPage(page, fallback)
-        val (report, frame) = PageImaging.analyze(page, options.autoCrop, seamLeft.takeIf { options.autoCrop })
-        val quality = scanQuality(report, options.autoCrop, frame != null)
+        val (report, auto) = PageImaging.analyze(page, options.autoCrop, seamLeft.takeIf { options.autoCrop })
+        // V-01b：现有裁边没把握时再用书页检测器；检测器的裁边一律标待复核，可用原图重新校正
+        val detected = if (options.autoCrop && auto == null) {
+            try {
+                PageImaging.detect(page, seamLeft)
+            } catch (_: RuntimeException) {
+                null
+            } catch (_: OutOfMemoryError) {
+                null
+            }
+        } else null
+        val frame = auto ?: detected
+        val quality = if (detected != null) detectedQuality(report) else scanQuality(report, options.autoCrop, frame != null)
         val output = renderScan(page, frame, options.scanMode, budget)
             ?: return ScannedPage(page, fallback)
         ScannedPage(output, quality)
