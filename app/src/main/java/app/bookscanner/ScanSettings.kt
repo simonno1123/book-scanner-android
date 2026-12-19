@@ -45,6 +45,11 @@ class ScanSettings(context: Context) {
         get() = prefs.getBoolean("sound", true)
         set(v) = prefs.edit().putBoolean("sound", v).apply()
 
+    /** 拍摄预览实时框出书页（V-01c），只作提示，默认开启。 */
+    var liveFrame: Boolean
+        get() = prefs.getBoolean("live_frame", true)
+        set(v) = prefs.edit().putBoolean("live_frame", v).apply()
+
     /** 扫描效果（BE-05 / C-09），默认彩色增强。 */
     var scanMode: ScanMode
         get() = modeOf(prefs.getString("scan_mode", null))

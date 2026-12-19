@@ -67,6 +67,7 @@ import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -84,6 +85,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var detector: PageTurnDetector
 
     private lateinit var analysisExecutor: ExecutorService
+    private lateinit var frameExecutor: ExecutorService
+    private lateinit var pageFinder: PreviewPageFinder
     private lateinit var captureExecutor: ExecutorService
 
     private var camera: Camera? = null
@@ -216,6 +219,10 @@ class MainActivity : AppCompatActivity() {
             onLevel = { level, threshold, state -> runOnUiThread { showLevel(level, threshold, state) } },
             onTrigger = { runOnUiThread { capture() } }
         )
+        frameExecutor = Executors.newSingleThreadExecutor()
+        pageFinder = PreviewPageFinder(frameExecutor) { corners, aspect ->
+            runOnUiThread { showLiveFrame(corners, aspect) }
+        }
         applySettings()
 
         adapter = ThumbAdapter({ store.thumbFor(it) }) { index, page -> showPage(index, page) }
@@ -267,6 +274,7 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
         readAloud.shutdown()
         analysisExecutor.shutdown()
+        frameExecutor.shutdown()
         captureExecutor.shutdown()
         if (ProcessingQueue.listener === onProcessedListener) ProcessingQueue.listener = null
         shutter.release()
@@ -306,7 +314,15 @@ class MainActivity : AppCompatActivity() {
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
-                analysis.setAnalyzer(analysisExecutor, detector)
+                // 先取样给预览框（不关闭画面），再交给翻页检测（由它关闭画面）
+                analysis.setAnalyzer(analysisExecutor) { image ->
+                    try {
+                        pageFinder.offer(image)
+                    } catch (e: Exception) {
+                        // 预览框只是提示，出错不影响翻页检测
+                    }
+                    detector.analyze(image)
+                }
 
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(
@@ -1528,6 +1544,15 @@ class MainActivity : AppCompatActivity() {
     private fun applySettings() {
         detector.motionThreshold = settings.motionThreshold
         detector.stableMillis = settings.stableMillis
+        pageFinder.enabled = settings.liveFrame
+    }
+
+    /** 预览上框出书页（V-01c）；分析画面与拍照画面比例不一致时不显示，免得框歪。 */
+    private fun showLiveFrame(corners: DoubleArray?, aspect: Float) {
+        if (isFinishing || isDestroyed) return
+        val photo = uprightAspect()
+        val ok = corners != null && settings.liveFrame && aspect > 0f && abs(aspect - photo) / photo < 0.02f
+        binding.pageFrameOverlay.show(if (ok) corners else null, photo)
     }
 
     private fun showSettings() {
@@ -1545,6 +1570,7 @@ class MainActivity : AppCompatActivity() {
         d.switchSplit.isChecked = settings.splitSpread
         d.switchRightFirst.isChecked = settings.rightFirst
         d.switchSound.isChecked = settings.sound
+        d.switchLiveFrame.isChecked = settings.liveFrame
         d.switchAutoCrop.isChecked = settings.autoCrop
         val modeButtons = listOf(d.radioScanColor, d.radioScanGray, d.radioScanBw, d.radioScanOriginal)
         ScanSettings.SCAN_MODES.forEachIndexed { i, mode -> modeButtons[i].text = ScanSettings.scanModeLabel(mode) }
@@ -1580,6 +1606,7 @@ class MainActivity : AppCompatActivity() {
                 settings.splitSpread = d.switchSplit.isChecked
                 settings.rightFirst = d.switchRightFirst.isChecked
                 settings.sound = d.switchSound.isChecked
+                settings.liveFrame = d.switchLiveFrame.isChecked
                 settings.autoCrop = d.switchAutoCrop.isChecked
                 val picked = modeButtons.indexOfFirst { it.isChecked }
                 if (picked >= 0) settings.scanMode = ScanSettings.SCAN_MODES[picked]

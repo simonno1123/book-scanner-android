@@ -16,6 +16,7 @@
     <string name="split_spread">双页拆分（一张拍左右两页）</string>
     <string name="right_first">拆分时右页在先（竖排古籍）</string>
     <string name="sound">快门声</string>
+    <string name="live_frame">拍摄时框出书页（只作提示，不影响成品）</string>
     <string name="mode_single">单页</string>
     <string name="mode_double">双页</string>
     <string name="reset_split">复位</string>

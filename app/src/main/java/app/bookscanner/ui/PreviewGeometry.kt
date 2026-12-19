@@ -57,6 +57,14 @@ class PreviewGeometry(
         else -> (pos - offsetY) / displayH
     }
 
+    /**
+     * 正向原图上的归一化点（0..1，未加输出旋转）→ 预览控件上的像素坐标。
+     * 预览本身显示的就是正向画面，输出旋转不影响预览，故与 [extraRotation] 无关。
+     */
+    fun viewXFromUpright(x: Float): Float = offsetX + x * displayW
+
+    fun viewYFromUpright(y: Float): Float = offsetY + y * displayH
+
     /** 预览上可见的分割比例范围（被裁掉的部分不能拖到）。 */
     fun visibleSplitRange(): ClosedFloatingPointRange<Float> {
         val a = splitFromLine(0f)
