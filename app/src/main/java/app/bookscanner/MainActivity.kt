@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var settings: ScanSettings
     private lateinit var books: BookStore
     private lateinit var textDesk: TextDesk
+    private lateinit var readAloud: ReadAloud
     private lateinit var book: BookStore.Book
     private val store: PageStore get() = book.pages
     private lateinit var adapter: ThumbAdapter
@@ -198,6 +199,9 @@ class MainActivity : AppCompatActivity() {
         textDesk = TextDesk(this, { settings.ocrScript }) { msg ->
             if (msg == null) updateStatusIdle() else binding.statusText.text = msg
         }
+        readAloud = ReadAloud(this) { msg ->
+            runOnUiThread { if (msg == null) updateStatusIdle() else binding.statusText.text = msg }
+        }
         books = BookStore(this)
         book = books.current()
         analysisExecutor = Executors.newSingleThreadExecutor()
@@ -256,6 +260,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        readAloud.shutdown()
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
         if (ProcessingQueue.listener === onProcessedListener) ProcessingQueue.listener = null
@@ -560,6 +565,9 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 3, 2, "扫描设置")
         menu.menu.add(0, 5, 3, "全书换风格")
         menu.menu.add(0, 7, 4, "识别全书文字（离线）")
+        menu.menu.add(0, 8, 4, "搜索文字（全部书）")
+        if (readAloud.speaking) menu.menu.add(0, 9, -2, "停止朗读")
+        else menu.menu.add(0, 10, 4, "朗读本书（从第 1 页）")
         menu.menu.add(0, 6, 5, "导出诊断日志")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
@@ -569,6 +577,9 @@ class MainActivity : AppCompatActivity() {
                 4 -> showReview()
                 5 -> chooseBookStyle()
                 7 -> textDesk.recognizeBook(store, store.pages().filter { !store.isPending(it) })
+                8 -> searchText()
+                9 -> readAloud.stop()
+                10 -> readFrom(store, 0, null)
                 6 -> createDiagnostics.launch("BookScanner诊断_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) + ".txt")
             }
             true
@@ -801,7 +812,7 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> chooseRetake(index, page)
                     5 -> showStyles(index, page)
-                    6 -> if (store.isPending(page)) toast("此页正在处理，请稍候") else textDesk.showPage(store, page, index)
+                    6 -> if (store.isPending(page)) toast("此页正在处理，请稍候") else openPageText(store, page, index)
                     1 -> {
                         if (detector.isRunning) setAuto(false)
                         setNextShot(NextShot.Insert(store, index))
@@ -1370,6 +1381,77 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("导出失败")
                     .setMessage("${it.message ?: it.javaClass.simpleName}\n\n不完整的导出文件已删除，扫描的页面都还在，可以重新导出。")
                     .setPositiveButton("知道了", null)
+                    .show()
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- 文字：查看、朗读、搜索（V-09 / V-10 / V-11）
+
+    private fun openPageText(target: PageStore, page: File, index: Int) {
+        textDesk.showPage(target, page, index) { current -> readFrom(target, index, current) }
+    }
+
+    /** 从第 index 页起连续朗读；first 为当前页（可能刚编辑、未保存）的文字。只读已识别的页。 */
+    private fun readFrom(target: PageStore, index: Int, first: String?) {
+        val pages = target.pages()
+        val items = ArrayList<Pair<Int, String>>()
+        pages.forEachIndexed { i, p ->
+            if (i < index) return@forEachIndexed
+            val t = if (i == index && first != null) first else target.texts.text(p)
+            if (!t.isNullOrBlank()) items.add(i + 1 to t)
+        }
+        if (items.isEmpty()) {
+            toast("还没有识别出的文字可朗读，请先「更多 → 识别全书文字」")
+            return
+        }
+        val unread = (pages.size - index) - items.size
+        if (unread > 0) toast("有 $unread 页还没识别文字，朗读时会跳过")
+        readAloud.speak(items, settings.ocrScript)
+    }
+
+    private data class SearchRow(val book: BookStore.Book, val index: Int, val page: File, val hits: List<TextSearch.Hit>)
+
+    /** 在所有书已识别的文字中搜索。 */
+    private fun searchText() {
+        askName("搜索文字（全部书）", "") { query ->
+            if (query.isBlank()) return@askName
+            binding.statusText.text = "正在搜索…"
+            lifecycleScope.launch {
+                var unrecognized = 0
+                val rows = withContext(Dispatchers.IO) {
+                    books.books().flatMap { b ->
+                        b.pages.pages().mapIndexedNotNull { i, p ->
+                            val t = b.pages.texts.text(p)
+                            if (t == null) {
+                                unrecognized++
+                                return@mapIndexedNotNull null
+                            }
+                            val hits = TextSearch.find(t, query, limit = 3)
+                            if (hits.isEmpty()) null else SearchRow(b, i, p, hits)
+                        }
+                    }.take(300)
+                }
+                updateStatusIdle()
+                val note = if (unrecognized > 0) "\n（另有 $unrecognized 页还没识别文字，未参与搜索）" else ""
+                if (rows.isEmpty()) {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("没有找到「$query」")
+                        .setMessage("已识别的文字中没有这个词。$note".trim())
+                        .setPositiveButton("知道了", null)
+                        .show()
+                    return@launch
+                }
+                val labels = rows.map { r -> "《${r.book.name}》第 ${r.index + 1} 页：${r.hits.first().snippet}" }.toTypedArray()
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("「$query」：${rows.size} 页命中$note")
+                    .setItems(labels) { _, which ->
+                        val r = rows[which]
+                        if (r.book.id != book.id) openBook(r.book)
+                        binding.thumbs.scrollToPosition(r.index)
+                        openPageText(r.book.pages, r.page, r.index)
+                    }
+                    .setNegativeButton("关闭", null)
                     .show()
             }
         }
