@@ -206,7 +206,7 @@ internal class ReadingDesk(private val host: MainActivity, private val settings:
         fun skip(n: Int) { index = (index+n).coerceIn(chunks.indices); play() }
         box.buttons("上句" to { skip(-1) }, "播放" to { play() }, "暂停" to { pause() }, "下句" to { skip(1) })
         fun slider(label: String, set: (Float)->Unit) {
-            val title = TextView(host).apply { text = "$label  1.0" }
+            val title = TextView(host).apply { this.text = "$label  1.0" }
             box.addView(title)
             box.addView(SeekBar(host).apply {
                 max = 15

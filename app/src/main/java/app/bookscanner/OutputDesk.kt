@@ -2,6 +2,9 @@ package app.bookscanner
 
 import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.activity.result.IntentSenderRequest
 import android.provider.DocumentsContract
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -26,7 +29,7 @@ internal enum class Format(val label: String, val suffix: String, val mime: Stri
 
 internal class OutputDesk(private val host: MainActivity) {
     private data class Request(val store: PageStore, val pages: List<File>, val name: String,
-                               val format: Format, val script: Script)
+                               val format: Format, val script: Script, val link: Boolean = false)
     private var pending: Request? = null
     private val destination = host.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val job = pending
@@ -39,21 +42,108 @@ internal class OutputDesk(private val host: MainActivity) {
     }
     private fun toast(s: String) = Toast.makeText(host,s,Toast.LENGTH_LONG).show()
 
+    private val prefs get() = host.getSharedPreferences("delivery",android.content.Context.MODE_PRIVATE)
+    private val linkResult = host.registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+        val link = result.data?.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && link != null &&
+            link.scheme in setOf("http","https") && !link.host.isNullOrBlank()) {
+            MaterialAlertDialogBuilder(host).setTitle("共享链接").setMessage(link.toString())
+                .setPositiveButton("分享") { _, _ ->
+                    host.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT,link.toString())
+                    },"分享链接"))
+                }.setNeutralButton("复制") { _, _ ->
+                    host.getSystemService(android.content.ClipboardManager::class.java)
+                        ?.setPrimaryClip(ClipData.newPlainText("共享链接",link.toString()))
+                }.setNegativeButton("关闭",null).show()
+        } else toast("文件已保存，未收到可分享的链接")
+    }
+
+    private fun webLink(document: Uri) {
+        if (Build.VERSION.SDK_INT < 26) return toast("文件已保存，分享链接需 Android 8 或更新系统")
+        val started = runCatching {
+            val sender = DocumentsContract.createWebLinkIntent(host.contentResolver,document,null)
+                ?: return@runCatching false
+            linkResult.launch(IntentSenderRequest.Builder(sender).build())
+            true
+        }.getOrDefault(false)
+        if (!started) toast("文件已保存。此位置不提供网页链接，可在网盘客户端中分享。")
+    }
+
+    private val directory = host.registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { tree ->
+        val request = pending
+        pending = null
+        if (tree != null && request != null) {
+            val old = prefs.getString("tree",null)
+            val kept = runCatching {
+                host.contentResolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                prefs.edit().putString("tree",tree.toString()).apply()
+                true
+            }.getOrDefault(false)
+            if (!kept) toast("无法记住位置，仅本次写入")
+            else if (old != null && old != tree.toString()) release(old)
+            send(request,tree)
+        }
+    }
+
+    private fun release(value: String) {
+        runCatching {
+            host.contentResolver.releasePersistableUriPermission(Uri.parse(value),Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+    }
+
+    private fun send(r: Request, tree: Uri) {
+        host.lifecycleScope.launch {
+            val document = withContext(Dispatchers.IO) {
+                runCatching {
+                    val root = DocumentsContract.buildDocumentUriUsingTree(tree,DocumentsContract.getTreeDocumentId(tree))
+                    DocumentsContract.createDocument(host.contentResolver,root,r.format.mime,r.name)
+                }.getOrNull()
+            }
+            if (document == null) toast("无法写入，请更换文件夹或重新授权") else generate(r,document)
+        }
+    }
+
+    private fun save(r: Request) {
+        pending = r
+        destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = r.format.mime
+            putExtra(Intent.EXTRA_TITLE, r.name)
+        })
+    }
+
+    private fun deliver(r: Request) {
+        val value = prefs.getString("tree", null)
+        val folder = value?.let { Uri.parse(it) }
+        val actions = linkedMapOf<String, () -> Unit>()
+        actions["系统分享 · 蓝牙 / 快速分享 / 其他应用"] = { generate(r,null) }
+        if (folder != null) {
+            actions["写入已授权目录 · " + DocumentsContract.getTreeDocumentId(folder)] = { send(r,folder) }
+        }
+        actions["选择并记住电脑同步目录 · 立即写入"] = { pending = r; directory.launch(null) }
+        if (Build.VERSION.SDK_INT >= 26) {
+            actions["生成网页链接 · 先保存至支持链接的网盘"] = { save(r.copy(link=true)) }
+        }
+        if (folder != null) actions["忘记已授权目录"] = { forget(value) }
+        MaterialAlertDialogBuilder(host).setTitle("发送 " + r.name)
+            .setItems(actions.keys.toTypedArray()) { _, i -> actions.values.elementAt(i).invoke() }.show()
+    }
+
+    private fun forget(value: String?) {
+        if (value != null) release(value)
+        prefs.edit().remove("tree").apply()
+        toast("已忘记目录，已发送文件不受影响")
+    }
+
     fun choose(store: PageStore, pages: List<File>, name: String, script: Script, share: Boolean) {
         val formats = Format.entries.filter { pages.size == 1 || it != Format.JPG }
         MaterialAlertDialogBuilder(host).setTitle(if (share) "发送 ${pages.size} 页 · 选择格式" else "保存 ${pages.size} 页")
             .setItems(formats.map { it.label }.toTypedArray()) { _, i ->
                 val f = formats[i]
                 val request = Request(store,pages,"$name.${f.suffix}",f,script)
-                if (share) generate(request, null)
-                else {
-                    pending = request
-                    destination.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = f.mime
-                        putExtra(Intent.EXTRA_TITLE, request.name)
-                    })
-                }
+                if (share) deliver(request) else save(request)
             }.show()
     }
 
@@ -105,7 +195,7 @@ internal class OutputDesk(private val host: MainActivity) {
                         clipData = ClipData.newRawUri(r.name,uri)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }, "发送到电脑或其他应用"))
-                } else toast("已导出 ${r.pages.size} 页")
+                } else if (r.link) webLink(destinationUri) else toast("已写入 ${r.pages.size} 页")
             } catch (e: Throwable) {
                 withContext(NonCancellable + Dispatchers.IO) {
                     if (destinationUri == null) file.parentFile?.deleteRecursively()

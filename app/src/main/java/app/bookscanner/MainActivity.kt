@@ -956,12 +956,16 @@ class MainActivity : AppCompatActivity() {
                             restylingStore != null) return@setItems toast("请先完成处理并重新打开此页")
                         when (which) {
                             7 -> Retouch(this,page) { bmp ->
-                                val pos = target.indexOf(page)
-                                check(pos >= 0)
-                                val copy = target.save(bmp,pos+1,95)
+                                val copy = withContext(Dispatchers.IO) {
+                                    synchronized(target) {
+                                        val pos = target.indexOf(page)
+                                        check(pos >= 0)
+                                        target.save(bmp,pos+1,95)
+                                    }
+                                }
                                 lastShot = LastShot(target,"",0L,emptyList(),listOf(copy))
                                 refreshPages()
-                                toast("副本已插到第 ${pos+2} 页，可撤销")
+                                toast("已在原页后插入副本，可撤销")
                             }.show()
                             8 -> desk.open(book,page)
                             else -> output.choose(target,listOf(page),safeFileName(book.name)+"_${index+1}",settings.script,which == 9)
@@ -1416,7 +1420,7 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     4 -> output.choose(store,pages,name,settings.script,false)
                     5 -> MaterialAlertDialogBuilder(this).setTitle("发送到电脑")
-                        .setMessage("生成文件后，在系统分享中选择快速分享、蓝牙或已安装的传输工具。请核对接收设备。")
+                        .setMessage("选择格式后，可用蓝牙、快速分享、已配置的电脑同步目录或网盘链接。请核对接收端及访问权限。")
                         .setPositiveButton("选择格式") { _, _ -> output.choose(store,pages,name,settings.script,true) }
                         .setNegativeButton("取消",null).show()
                     6 -> askName("可用页序号，例如 1-3,5", "1-${pages.size}") { input ->

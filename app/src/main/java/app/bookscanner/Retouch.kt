@@ -13,7 +13,7 @@ import java.io.File
 import kotlin.math.*
 
 /** The same normalized strokes and mask are used at preview and export scale. */
-internal class Retouch(private val host: MainActivity, private val page: File, private val saved: (Bitmap) -> Unit) {
+internal class Retouch(private val host: MainActivity, private val page: File, private val saved: suspend (Bitmap) -> Unit) {
     private val strokes = mutableListOf<Path>()
     private var filter = Filter.NONE
     private var degrees = 0f

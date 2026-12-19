@@ -60,6 +60,24 @@ class BookDeviceTest {
         }
     }
 
+    @Test fun cameraScreenAndReadingMenuOpen() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val context = inst.targetContext
+        inst.uiAutomation.grantRuntimePermission(context.packageName,android.Manifest.permission.CAMERA)
+        val intent = android.content.Intent(context,app.bookscanner.MainActivity::class.java)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = inst.startActivitySync(intent)
+        try {
+            inst.waitForIdleSync()
+            inst.runOnMainSync {
+                val button = activity.findViewById<android.widget.Button>(app.bookscanner.R.id.btnText)
+                assertTrue(button.performClick())
+            }
+            inst.waitForIdleSync()
+            assertFalse(activity.isFinishing)
+        } finally { inst.runOnMainSync { activity.finish() }; inst.waitForIdleSync() }
+    }
+
     @Test fun ocrEditsAndPrivateShare() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = File(ctx.cacheDir, "outgoing/booktest")
