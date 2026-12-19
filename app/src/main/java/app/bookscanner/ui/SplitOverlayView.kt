@@ -3,6 +3,8 @@ package app.bookscanner.ui
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Path
+import app.bookscanner.backend.PaperFrame
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.util.AttributeSet
@@ -28,6 +30,21 @@ class SplitOverlayView @JvmOverloads constructor(
     private var extraRotation = 0
     private var splitAt = 0.5f
     private var dragging = false
+    var spread = false
+    var frames: List<PaperFrame> = emptyList()
+        set(value) { field = value; invalidate() }
+
+    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xff49efbd.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = resources.displayMetrics.density * 2.5f
+    }
+
+    private fun guide(): Float {
+        val left = frames.firstOrNull()
+        return if (!dragging && splitAt == 0.5f && frames.size == 2 && left != null)
+            ((left.tr.x + left.br.x)/2).toFloat() else splitAt
+    }
 
     private val density = resources.displayMetrics.density
     private val touchSlop = 28f * density
@@ -61,7 +78,7 @@ class SplitOverlayView @JvmOverloads constructor(
     }
 
     private fun geometry(): PreviewGeometry? =
-        if (width > 0 && height > 0) PreviewGeometry(width.toFloat(), height.toFloat(), imageAspect, extraRotation)
+        if (width > 0 && height > 0) PreviewGeometry(width.toFloat(), height.toFloat(), imageAspect, extraRotation, fit = true)
         else null
 
     /** 可拖动范围：既不出画面，也不过于靠边。 */
@@ -74,15 +91,25 @@ class SplitOverlayView @JvmOverloads constructor(
 
     override fun onDraw(canvas: Canvas) {
         val g = geometry() ?: return
-        val pos = g.lineFromSplit(splitAt)
+        if (!dragging) for (frame in frames) {
+            val path = Path()
+            for ((i,p) in listOf(frame.tl,frame.tr,frame.br,frame.bl).withIndex()) {
+                val (x,y) = g.project(p)
+                if (i == 0) path.moveTo(x,y) else path.lineTo(x,y)
+            }
+            path.close()
+            canvas.drawPath(path,outline)
+        }
+        if (!spread) return
+        val pos = g.lineFromSplit(guide())
         val r = (if (dragging) 16f else 12f) * density
         if (g.vertical) {
-            canvas.drawLine(pos, 0f, pos, height.toFloat(), linePaint)
+            if (dragging || frames.isEmpty()) canvas.drawLine(pos, 0f, pos, height.toFloat(), linePaint)
             val cy = height / 2f
             canvas.drawCircle(pos, cy, r, handlePaint)
             canvas.drawCircle(pos, cy, r * 0.35f, handleInner)
         } else {
-            canvas.drawLine(0f, pos, width.toFloat(), pos, linePaint)
+            if (dragging || frames.isEmpty()) canvas.drawLine(0f, pos, width.toFloat(), pos, linePaint)
             val cx = width / 2f
             canvas.drawCircle(cx, pos, r, handlePaint)
             canvas.drawCircle(cx, pos, r * 0.35f, handleInner)
@@ -91,11 +118,12 @@ class SplitOverlayView @JvmOverloads constructor(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (!spread) return false
         val g = geometry() ?: return false
         val coord = if (g.vertical) event.x else event.y
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (abs(coord - g.lineFromSplit(splitAt)) > touchSlop) return false
+                if (abs(coord - g.lineFromSplit(guide())) > touchSlop) return false
                 dragging = true
                 parent?.requestDisallowInterceptTouchEvent(true)
                 invalidate()

@@ -4,6 +4,7 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import app.bookscanner.processing.BookDetector
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.text.InputType
@@ -49,7 +50,6 @@ import app.bookscanner.ui.FrameEditView
 import app.bookscanner.backend.PaperFrame
 import app.bookscanner.processing.OriginalCorrection
 import app.bookscanner.processing.PageAction
-import app.bookscanner.processing.PageImaging
 import app.bookscanner.processing.PageStatus
 import app.bookscanner.processing.ProcessOptions
 import app.bookscanner.processing.PageProcessors
@@ -145,6 +145,116 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val output = OutputDesk(this)
+    private val desk by lazy { ReadingDesk(this, settings) }
+    private val importPhoto = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) importFiles(uris)
+    }
+
+    private fun importFiles(uris: List<Uri>) {
+        if (exporting || restylingStore != null || nextShot != null || capturing.get()) {
+            return toast("请先完成当前操作")
+        }
+        if (!checkStorage(false) || !capturing.compareAndSet(false,true)) return
+        val target = store
+        val options = settings.processOptions()
+        val auto = settings.detectLayout
+        val extra = settings.extraRotation
+        val stop = AtomicBoolean()
+        val panel = MaterialAlertDialogBuilder(this).setTitle("导入到《${book.name}》")
+            .setMessage("正在读取…").setCancelable(false).setNegativeButton("停止",null).show()
+        panel.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener { stop.set(true) }
+        captureExecutor.execute {
+            var job: CaptureQueue.Job? = null
+            var count = 0
+            var error: String? = null
+            fun checkRoom() {
+                check(!stop.get() && !isDestroyed) { "已停止" }
+                check(StorageGuard.level(filesDir.usableSpace,options.maxEdge,auto || options.splitSpread) !=
+                    StorageGuard.Level.FULL) { "空间不足" }
+            }
+            fun report() {
+                count++
+                val done = count
+                runOnUiThread { if (!isDestroyed) panel.setMessage("已导入 $done 张") }
+            }
+            try {
+                for (uri in uris) {
+                    checkRoom()
+                    if (contentResolver.getType(uri) == "application/pdf") {
+                        val fd = checkNotNull(contentResolver.openFileDescriptor(uri,"r"))
+                        fd.use {
+                            android.graphics.pdf.PdfRenderer(fd).use { renderer ->
+                                for (i in 0 until renderer.pageCount) {
+                                    checkRoom()
+                                    renderer.openPage(i).use { source ->
+                                        val edge = if (options.maxEdge == 0) 3200 else options.maxEdge
+                                        val scale = edge.toDouble()/max(source.width,source.height)
+                                        val bitmap = Bitmap.createBitmap(max(1,(source.width*scale).roundToInt()),
+                                            max(1,(source.height*scale).roundToInt()),Bitmap.Config.ARGB_8888)
+                                        try {
+                                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                                            source.render(bitmap,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                            job = saveOriginal(target,bitmap,options.copy(autoCrop=false,splitSpread=false,
+                                                scanMode=ScanMode.ORIGINAL),null)
+                                            report()
+                                        } finally { bitmap.recycle() }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val upright = importBitmap(uri,extra)
+                        try {
+                            val selected = if (auto) BookDetector.automatic(upright,options) else options
+                            job = saveOriginal(target,upright,selected,null)
+                            report()
+                        } finally { upright.recycle() }
+                    }
+                }
+            } catch (_: OutOfMemoryError) { error = "图片过大" }
+            catch (e: Exception) { error = e.message ?: "无法读取所选文件" }
+            runOnUiThread {
+                if (!isDestroyed) {
+                    panel.dismiss()
+                    onCaptureDone(target,null,job,null)
+                    refreshPages(true)
+                    toast("已导入 $count 张" + (error?.let { "，$it，后续文件未导入" } ?: ""))
+                }
+            }
+        }
+    }
+
+    private fun importBitmap(uri: Uri, extra: Int): Bitmap {
+        fun stream() = checkNotNull(contentResolver.openInputStream(uri)) { "无法打开所选图片" }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        stream().use { BitmapFactory.decodeStream(it,null,bounds) }
+        require(bounds.outWidth > 1 && bounds.outHeight > 1) { "无法识别图片" }
+        val exif = try {
+            stream().use { android.media.ExifInterface(it).getAttributeInt("Orientation",1) }
+        } catch (_: java.io.IOException) { 1 }
+        val decode = BitmapFactory.Options().apply { inSampleSize = 1 }
+        while (bounds.outWidth.toLong()*bounds.outHeight / decode.inSampleSize / decode.inSampleSize > 16000000L ||
+            max(bounds.outWidth,bounds.outHeight)/decode.inSampleSize > 6400) decode.inSampleSize *= 2
+        val raw = checkNotNull(stream().use { BitmapFactory.decodeStream(it,null,decode) }) { "无法解码图片" }
+        var result: Bitmap? = null
+        try {
+            val matrix = Matrix().apply {
+                if (exif in listOf(2,4,5,7)) postScale(-1f,1f)
+                val rotation = when (exif) {
+                    3,4 -> 180
+                    6,7 -> 90
+                    5,8 -> 270
+                    else -> 0
+                }
+                postRotate(((rotation+extra)%360).toFloat())
+            }
+            val upright = Bitmap.createBitmap(raw,0,0,raw.width,raw.height,matrix,true)
+            result = upright
+            return upright
+        } finally { if (!raw.isRecycled && raw !== result) raw.recycle() }
+    }
+
     private val createSearchablePdf =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
             if (uri != null) export(uri, pdf = true, searchable = true)
@@ -180,6 +290,7 @@ class MainActivity : AppCompatActivity() {
         setupEdgeToEdge()
 
         CrashLog.install(filesDir, deviceLine())
+        BookDetector.install(applicationContext)
         settings = ScanSettings(this)
         books = BookStore(this)
         book = books.current()
@@ -204,6 +315,16 @@ class MainActivity : AppCompatActivity() {
             toast("已取消")
         }
         binding.btnExport.setOnClickListener { chooseExport() }
+        binding.btnImport.setOnClickListener { pickFiles() }
+        binding.btnText.setOnClickListener {
+            if (detector.isRunning) setAuto(false)
+            desk.menu(book)
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            File(cacheDir, "outgoing").listFiles()?.filter {
+                System.currentTimeMillis() - it.lastModified() > 24L*60*60*1000
+            }?.forEach { it.deleteRecursively() }
+        }
         binding.btnMore.setOnClickListener { showMoreMenu() }
         binding.pageCount.setOnClickListener { showBookshelf() }
         binding.btnMode.setOnClickListener { toggleSpreadMode() }
@@ -242,6 +363,7 @@ class MainActivity : AppCompatActivity() {
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
         if (ProcessingQueue.listener === onProcessedListener) ProcessingQueue.listener = null
+        desk.stop()
         shutter.release()
     }
 
@@ -279,7 +401,32 @@ class MainActivity : AppCompatActivity() {
                 val analysis = ImageAnalysis.Builder()
                     .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                     .build()
-                analysis.setAnalyzer(analysisExecutor, detector)
+                var nextPreview = 0L
+                analysis.setAnalyzer(analysisExecutor) { image ->
+                    try {
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (now >= nextPreview && settings.autoCrop) {
+                            nextPreview = now + 250
+                            val extra = settings.extraRotation
+                            val options = settings.processOptions()
+                            val ratio0 = image.width.toFloat()/image.height
+                            val aspect = if (image.imageInfo.rotationDegrees % 180 == 0) ratio0 else 1f/ratio0
+                            val frames = try {
+                                BookDetector.preview(image,extra,options,settings.detectLayout)
+                            } catch (_: Exception) { emptyList() }
+                              catch (_: LinkageError) { emptyList() }
+                              catch (_: OutOfMemoryError) { emptyList() }
+                            runOnUiThread {
+                                if (!isDestroyed && options == settings.processOptions() && extra == settings.extraRotation) {
+                                    binding.splitOverlay.configure(aspect,extra,options.splitAt)
+                                    binding.splitOverlay.frames = frames
+                                }
+                            }
+                        }
+                    } finally {
+                        detector.analyze(image) // owns and closes the proxy
+                    }
+                }
 
                 provider.unbindAll()
                 camera = provider.bindToLifecycle(
@@ -342,7 +489,13 @@ class MainActivity : AppCompatActivity() {
         binding.levelBar.progress = min(100, (level / (threshold * 2f) * 100f).roundToInt())
         if (exporting) return
         binding.statusText.text = when (state) {
-            PageTurnDetector.State.IDLE -> "已暂停 · 可手动拍或按音量键"
+            PageTurnDetector.State.IDLE -> when {
+                !settings.autoCrop -> "手动取景 · 已关闭自动裁边"
+                binding.splitOverlay.frames.isNotEmpty() -> if (binding.splitOverlay.frames.size == 2) "已识别双页" else "已识别单页"
+                settings.detectLayout -> "让纸张四角完整入镜"
+                settings.splitSpread -> "请让两页完整入镜，书脊朝上或下"
+                else -> "请让单页四角完整入镜"
+            }
             PageTurnDetector.State.WAIT_TURN -> "请翻页…"
             PageTurnDetector.State.WAIT_STABLE -> "等待画面稳定…（手请移开）"
             PageTurnDetector.State.CAPTURING -> "拍摄中…"
@@ -356,6 +509,10 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- 拍摄
 
     private fun capture() {
+        if (restylingStore === store) {
+            if (detector.isRunning) setAuto(false)
+            return toast("请等待换风格完成再拍摄")
+        }
         val ic = imageCapture ?: return
         if (!checkStorage(starting = false)) return
         if (!capturing.compareAndSet(false, true)) return
@@ -367,7 +524,8 @@ class MainActivity : AppCompatActivity() {
 
         val extraRotation = settings.extraRotation
         val options = settings.processOptions()
-        val target = store // 拍摄过程中切换书架，照片仍存入拍摄时的那本书
+        val autoLayout = settings.detectLayout
+        val target = store // 拍摄期间切换书架，照片仍存入拍摄时的那本书
         val action = nextShot?.takeIf { it.store === target }
 
         ic.takePicture(captureExecutor, object : ImageCapture.OnImageCapturedCallback() {
@@ -378,9 +536,13 @@ class MainActivity : AppCompatActivity() {
                     val rotation = (image.imageInfo.rotationDegrees + extraRotation) % 360
                     val raw = image.toBitmap()
                     image.close()
-                    val upright = rotate(raw, rotation)
+                    val upright = try { rotate(raw, rotation) } catch (t: Throwable) {
+                        raw.recycle()
+                        throw t
+                    }
                     try {
-                        job = saveOriginal(target, upright, options, action)
+                        val selected = if (autoLayout) BookDetector.automatic(upright,options) else options
+                        job = saveOriginal(target, upright, selected, action)
                     } finally {
                         upright.recycle()
                     }
@@ -480,6 +642,7 @@ class MainActivity : AppCompatActivity() {
         if (store.isPending(page)) return toast("此页正在处理，请稍候")
         if (store.isCorrected(page)) return toast("此页已校正，如需重新处理请先撤销校正")
         val target = store
+        if (target.originalOf(page)?.derived == true) return startCorrection(index,page)
         val options = settings.processOptions()
         // 重新处理沿用原组 ID、版本取该拍摄用过的最大版本加一（BE-02 约定；不与同组另一页或校正版本冲突）
         val prev = target.groups()[page.name]
@@ -512,7 +675,7 @@ class MainActivity : AppCompatActivity() {
     private fun checkStorage(starting: Boolean): Boolean {
         val free = filesDir.usableSpace
         val maxEdge = settings.maxEdge
-        val spread = settings.splitSpread
+        val spread = settings.splitSpread || settings.detectLayout
         when (StorageGuard.level(free, maxEdge, spread)) {
             StorageGuard.Level.FULL -> {
                 if (detector.isRunning) setAuto(false)
@@ -534,6 +697,11 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- 更多菜单
 
+    private fun pickFiles() {
+        if (detector.isRunning) setAuto(false)
+        importPhoto.launch(arrayOf("image/jpeg","image/png","image/webp","application/pdf"))
+    }
+
     private fun showMoreMenu() {
         val menu = PopupMenu(this, binding.btnMore)
         val flagged = store.reviewItems().size
@@ -543,6 +711,7 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 3, 2, "扫描设置")
         menu.menu.add(0, 5, 3, "全书换风格")
         menu.menu.add(0, 6, 4, "导出诊断日志")
+        menu.menu.add(0, 7, 5, "导入图片 / PDF（可多选）")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> toggleTorch()
@@ -550,6 +719,7 @@ class MainActivity : AppCompatActivity() {
                 3 -> showSettings()
                 4 -> showReview()
                 5 -> chooseBookStyle()
+                7 -> pickFiles()
                 6 -> createDiagnostics.launch("BookScanner诊断_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) + ".txt")
             }
             true
@@ -671,7 +841,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startRestyle(target: PageStore, pages: List<File>, mode: ScanMode) {
-        if (restyling.isNotEmpty()) return toast("上一次换风格还在进行，请稍候")
+        if (restylingStore != null) return toast("上一次换风格还在进行，请稍候")
+        if (exporting || capturing.get()) return toast("拍摄或导出结束后再换风格")
+        if (detector.isRunning) setAuto(false)
         val plan = target.restylePlan(pages, mode)
         val skippedText = Restyle.describe(plan.skipped)
         if (plan.targets.isEmpty()) {
@@ -735,25 +907,20 @@ class MainActivity : AppCompatActivity() {
         if (scrollToEnd && pages.isNotEmpty()) binding.thumbs.scrollToPosition(pages.size - 1)
     }
 
-    /** 撤销最近一次拍摄（含重拍、插页、重新处理，处理中也可撤销）；没有记录时删除最后一页。 */
+    /** 撤销最近一次拍摄（含重拍、插页、重新处理）。无法确认操作对象时不删除任何页。 */
     private fun undoLast() {
-        val shot = lastShot?.takeIf { it.store === store }
-        lastShot = null
-        val files = shot?.let { s ->
-            s.files?.filter { store.indexOf(it) >= 0 } ?: store.filesOf(s.captureId, s.revision)
-        }.orEmpty()
-        if (shot == null || files.isEmpty()) {
-            val last = store.pages().lastOrNull() ?: return toast("还没有页面")
-            store.delete(last)
-            refreshPages(scrollToEnd = true)
-            toast("已删除最后一页")
-            return
-        }
+        if (restylingStore != null) return toast("正在换风格，完成后可整批撤销")
+        val shot = lastShot?.takeIf { it.store === store } ?: return toast("没有可撤销的操作")
+        val files = shot.files ?: store.filesOf(shot.captureId, shot.revision)
+        if (files.isEmpty() || files.any { store.indexOf(it) < 0 }) return toast("页面已变化，未删除任何页")
         // 删除占位页会让排队中的任务失效，处理结果不会再写回
-        if (shot.replaced.isNotEmpty() && store.undoReplaceGroup(files, shot.replaced)) {
+        if (shot.replaced.isNotEmpty()) {
+            if (!store.undoReplaceGroup(files, shot.replaced)) return toast("备份不完整，保留当前页面")
+            lastShot = null
             refreshPages()
             toast("已撤销，恢复原页面")
         } else {
+            lastShot = null
             files.forEach { store.delete(it) }
             refreshPages()
             toast("已撤销上一次拍摄（${files.size} 页）")
@@ -774,13 +941,36 @@ class MainActivity : AppCompatActivity() {
 
     private fun pageActions(index: Int, page: File) {
         val count = store.pages().size
-        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）")
+        if (detector.isRunning) setAuto(false)
+        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）", "从原图校正边界", "拉直 / 去手指 / 去笔迹", "文字识别 / 朗读", "发送此页", "另存为 JPG / Word / PDF 等")
         MaterialAlertDialogBuilder(this)
             .setTitle("第 ${index + 1} 页")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> chooseRetake(index, page)
                     5 -> showStyles(index, page)
+                    6 -> startCorrection(index, page)
+                    7,8,9,10 -> {
+                        val target = store
+                        if (target.indexOf(page) < 0 || target.status(page) !in setOf(PageStatus.READY,PageStatus.REVIEW) ||
+                            restylingStore != null) return@setItems toast("请先完成处理并重新打开此页")
+                        when (which) {
+                            7 -> Retouch(this,page) { bmp ->
+                                val copy = withContext(Dispatchers.IO) {
+                                    synchronized(target) {
+                                        val pos = target.indexOf(page)
+                                        check(pos >= 0)
+                                        target.save(bmp,pos+1,95)
+                                    }
+                                }
+                                lastShot = LastShot(target,"",0L,emptyList(),listOf(copy))
+                                refreshPages()
+                                toast("已在原页后插入副本，可撤销")
+                            }.show()
+                            8 -> desk.open(book,page)
+                            else -> output.choose(target,listOf(page),safeFileName(book.name)+"_${index+1}",settings.script,which == 9)
+                        }
+                    }
                     1 -> {
                         if (detector.isRunning) setAuto(false)
                         setNextShot(NextShot.Insert(store, index))
@@ -803,6 +993,7 @@ class MainActivity : AppCompatActivity() {
      */
     private fun chooseRetake(index: Int, page: File) {
         if (store.isPending(page)) return toast("此页正在处理，请稍候")
+        if (restylingStore === store) return toast("请等待换风格完成再重拍")
         val group = store.groupOf(page).filter { !store.isPending(it) }
         fun start(pages: List<File>) {
             if (detector.isRunning) setAuto(false)
@@ -833,13 +1024,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPage(index: Int, page: File) {
+        if (detector.isRunning) setAuto(false)
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(page.absolutePath, opts)
         var sample = 1
         while (max(opts.outWidth, opts.outHeight) / sample > 1600) sample *= 2
-        val bmp = BitmapFactory.decodeFile(
-            page.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }
-        )
+        val bmp = try {
+            BitmapFactory.decodeFile(page.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+        } catch (_: OutOfMemoryError) { null } ?: return toast("预览不可用，请稍后重试")
         val iv = ImageView(this).apply {
             adjustViewBounds = true
             setImageBitmap(bmp)
@@ -851,7 +1043,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle(title)
             .setView(iv)
             .setPositiveButton("关闭", null)
-            .setNeutralButton("重拍 / 插页 / 调序") { _, _ -> pageActions(index, page) }
+            .setNeutralButton("校正 / 更多") { _, _ -> pageActions(index, page) }
             .setNegativeButton("删除此页") { _, _ -> confirmDeletePage(index, page) }
             .show()
     }
@@ -926,6 +1118,7 @@ class MainActivity : AppCompatActivity() {
      * 用户核对或调整后明确确认，才从原图重新取出该页并校正，原位替换（可撤销）。
      */
     private fun startCorrection(index: Int, page: File) {
+        if (restylingStore === store) return toast("请等待换风格完成再校正")
         val target = store
         if (target.isPending(page)) return toast("此页正在处理，请稍候")
         if (target.isCorrected(page)) return toast("此页已校正。如需重新调整，请先点「撤销」恢复校正前的页面")
@@ -954,7 +1147,9 @@ class MainActivity : AppCompatActivity() {
             ?: return CorrectionDraft(error = "页面已变化或正在处理，请稍后重新打开待复核列表")
         val preview = correction.preview() ?: return CorrectionDraft(error = "无法读取此页图片")
         val suggestion = try {
-            PageImaging.inspect(preview).frame
+            correction.suggestion(preview)
+        } catch (_: OutOfMemoryError) {
+            null
         } catch (_: Exception) {
             null
         }
@@ -1052,23 +1247,29 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- 单页 / 双页与分割线
 
     private fun toggleSpreadMode() {
-        settings.splitSpread = !settings.splitSpread
-        updateSplitUi()
-        toast(if (settings.splitSpread) "双页模式：每张拍左右两页，拖动黄线对准书脊" else "单页模式")
+        MaterialAlertDialogBuilder(this).setTitle("扫描模式")
+            .setItems(arrayOf("自动判断单页或双页", "单页 · 文件与票据", "双页 · 展开的书")) { _, n ->
+                settings.detectLayout = n == 0
+                settings.splitSpread = n == 2
+                if (n == 0) { settings.autoCrop = true; settings.splitAt = 0.5f }
+                updateSplitUi()
+            }.show()
     }
 
     private fun resetSplit() {
         settings.splitAt = 0.5f
         updateSplitUi()
-        toast("分割线已复位到正中")
+        toast(if (settings.autoCrop) "已恢复自动识别书脊" else "分割线已复位到正中")
     }
 
     private fun updateSplitUi() {
         val spread = settings.splitSpread
-        binding.btnMode.text = getString(if (spread) R.string.mode_double else R.string.mode_single)
+        binding.btnMode.text = if (settings.detectLayout) "自动判页" else getString(if (spread) R.string.mode_double else R.string.mode_single)
         binding.btnResetSplit.visibility = if (spread) View.VISIBLE else View.GONE
-        binding.splitOverlay.visibility = if (spread) View.VISIBLE else View.GONE
-        if (spread) binding.splitOverlay.configure(uprightAspect(), settings.extraRotation, settings.splitAt)
+        binding.splitOverlay.spread = spread
+        binding.splitOverlay.frames = emptyList()
+        binding.splitOverlay.visibility = if (spread || settings.autoCrop) View.VISIBLE else View.GONE
+        binding.splitOverlay.configure(uprightAspect(), settings.extraRotation, settings.splitAt)
     }
 
     /** 正向原图的宽/高。取自拍照用例的实际分辨率，未就绪时按 4:3 竖拍估计。 */
@@ -1171,6 +1372,7 @@ class MainActivity : AppCompatActivity() {
     /** 点「完成」：先检查页面完整性，有问题先告知用户，再选择导出格式。 */
     private fun chooseExport() {
         if (exporting) return toast("正在导出，请稍候")
+        if (restylingStore === store) return toast("请等待换风格完成再导出")
         val pages = store.pages()
         if (pages.isEmpty()) return toast("还没有页面可导出")
         if (detector.isRunning) setAuto(false)
@@ -1214,8 +1416,21 @@ class MainActivity : AppCompatActivity() {
         val name = safeFileName(book.name) + "_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         MaterialAlertDialogBuilder(this)
             .setTitle("导出 ${pages.size} 页为")
-            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF（离线中文识别）", "原始照片（ZIP，未经处理）")) { _, which ->
+            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF · ${settings.script.label}", "原始照片 ZIP", "另存为 Word / TXT / 图片等", "分享 / 发送到电脑", "选择页码范围")) { _, which ->
                 when (which) {
+                    4 -> output.choose(store,pages,name,settings.script,false)
+                    5 -> MaterialAlertDialogBuilder(this).setTitle("发送到电脑")
+                        .setMessage("选择格式后，可用蓝牙、快速分享、已配置的电脑同步目录或网盘链接。请核对接收端及访问权限。")
+                        .setPositiveButton("选择格式") { _, _ -> output.choose(store,pages,name,settings.script,true) }
+                        .setNegativeButton("取消",null).show()
+                    6 -> askName("可用页序号，例如 1-3,5", "1-${pages.size}") { input ->
+                        val selection = runCatching { TextDocument.range(input,pages.size).map { pages[it] } }.getOrNull()
+                        if (selection == null) toast("页码范围无效")
+                        else MaterialAlertDialogBuilder(this).setTitle("已选 ${selection.size} 页")
+                            .setItems(arrayOf("另存为", "分享 / 发送到电脑")) { _, method ->
+                                output.choose(store,selection,name,settings.script,method == 1)
+                            }.show()
+                    }
                     0 -> createPdf.launch("$name.pdf")
                     1 -> createZip.launch("$name.zip")
                     3 -> createOriginalsZip.launch("${name}_原始照片.zip")
@@ -1323,7 +1538,7 @@ class MainActivity : AppCompatActivity() {
                             runOnUiThread { binding.statusText.text = "正在导出 $done/${pages.size}" }
                         }
                         when {
-                            searchable -> emptyPages = Exporter.writeSearchablePdf(pages, os, progress)
+                            searchable -> emptyPages = Exporter.searchable(pages, os, settings.script, progress)
                             pdf -> Exporter.writePdf(pages, os, progress)
                             else -> Exporter.writeZip(pages, os, progress)
                         }
@@ -1369,7 +1584,18 @@ class MainActivity : AppCompatActivity() {
         d.seekStable.progress = ((settings.stableMillis - 300) / 100).toInt()
         d.seekRotation.progress = settings.extraRotation / 90
         d.seekResolution.progress = settings.resolutionIndex
+        d.switchDetect.isChecked = settings.detectLayout
         d.switchSplit.isChecked = settings.splitSpread
+        d.switchSplit.isEnabled = !d.switchDetect.isChecked
+        d.switchAutoCrop.isEnabled = !d.switchDetect.isChecked
+        d.switchDetect.setOnCheckedChangeListener { _, enabled ->
+            if (enabled) {
+                d.switchSplit.isChecked = false
+                d.switchAutoCrop.isChecked = true
+            }
+            d.switchSplit.isEnabled = !enabled
+            d.switchAutoCrop.isEnabled = !enabled
+        }
         d.switchRightFirst.isChecked = settings.rightFirst
         d.switchSound.isChecked = settings.sound
         d.switchAutoCrop.isChecked = settings.autoCrop
@@ -1395,6 +1621,7 @@ class MainActivity : AppCompatActivity() {
                 settings.stableMillis = 300L + d.seekStable.progress * 100L
                 settings.extraRotation = d.seekRotation.progress * 90
                 settings.resolutionIndex = d.seekResolution.progress
+                settings.detectLayout = d.switchDetect.isChecked
                 settings.splitSpread = d.switchSplit.isChecked
                 settings.rightFirst = d.switchRightFirst.isChecked
                 settings.sound = d.switchSound.isChecked

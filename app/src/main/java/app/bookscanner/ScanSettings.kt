@@ -28,6 +28,16 @@ class ScanSettings(context: Context) {
         get() = prefs.getInt("resolution_idx", 1)
         set(v) = prefs.edit().putInt("resolution_idx", v.coerceIn(0, RESOLUTIONS.size - 1)).apply()
 
+    var detectLayout: Boolean
+        get() = prefs.getBoolean("layout_auto", !prefs.contains("split") && autoCrop)
+        set(v) = prefs.edit().putBoolean("layout_auto", v).apply()
+
+    var script: app.bookscanner.processing.Script
+        get() = app.bookscanner.processing.Script.entries.firstOrNull {
+            it.name == prefs.getString("ocr_script", null)
+        } ?: app.bookscanner.processing.Script.ZH
+        set(v) = prefs.edit().putString("ocr_script", v.name).apply()
+
     var splitSpread: Boolean
         get() = prefs.getBoolean("split", false)
         set(v) = prefs.edit().putBoolean("split", v).apply()

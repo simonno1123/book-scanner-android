@@ -1,0 +1,43 @@
+name: Offline scan device test
+on:
+  push:
+    branches: [codex/whole-book-scan]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify upstream synthetic fixture
+        run: bash tools/scan-fixture.sh
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          script: bash tools/scan-emulator.sh
+      - name: Record emulator sample for visual regression
+        run: |
+          if ! command -v montage; then sudo apt-get update && sudo apt-get install -y imagemagick; fi
+          montage samples/{ORIGINAL0,ORIGINAL1,COLOR0,COLOR1,GRAY0,GRAY1,BW0,BW1}.png -tile 2x4 -background grey -geometry '+2+2' /tmp/pages.png
+          convert samples/input.png /tmp/pages.png +append -quality 95 /tmp/comparison.jpg
+          base64 -w 6000 /tmp/comparison.jpg | sed 's/^/SAMPLE-JPEG /'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scanned-pages
+          path: samples/*.png
+          if-no-files-found: error

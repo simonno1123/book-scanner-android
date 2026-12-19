@@ -78,6 +78,13 @@ class PaperWarp(private val frame: PaperFrame) {
     fun render(pixels: IntArray, width: Int, height: Int, writeRow: (Int, IntArray) -> Unit) {
         require(width.toLong() * height == pixels.size.toLong())
         val (outW, outH) = size(width, height)
+        renderTiled(width, height, outW, outH, { x,y -> pixels[y*width+x] }, writeRow)
+    }
+
+    /** Resample straight to the final output size, using a bounded source cache. */
+    internal inline fun renderTiled(width: Int, height: Int, outW: Int, outH: Int,
+                                   pixel: (Int,Int) -> Int, writeRow: (Int,IntArray) -> Unit) {
+        require(outW >= 2 && outH >= 2)
         val row = IntArray(outW)
         for (y in 0 until outH) {
             val v = y * 32.0 / (outH - 1)
@@ -95,11 +102,14 @@ class PaperWarp(private val frame: PaperFrame) {
                 val py = mix(p.y, q.y, r.y, z.y, s, t).coerceIn(0.0, 1.0) * (height - 1)
                 val ix = px.toInt().coerceAtMost(width - 2)
                 val iy = py.toInt().coerceAtMost(height - 2)
-                val k = iy * width + ix
+                val aa = pixel(ix,iy)
+                val bb = pixel(ix+1,iy)
+                val cc = pixel(ix,iy+1)
+                val dd = pixel(ix+1,iy+1)
                 var color = 0xff000000.toInt()
                 for (shift in 0..16 step 8) {
-                    val value = mix(channel(pixels[k], shift), channel(pixels[k + 1], shift),
-                        channel(pixels[k + width], shift), channel(pixels[k + width + 1], shift),
+                    val value = mix(channel(aa, shift), channel(bb, shift),
+                        channel(cc, shift), channel(dd, shift),
                         px - ix, py - iy)
                     color = color or (value.roundToInt() shl shift)
                 }
