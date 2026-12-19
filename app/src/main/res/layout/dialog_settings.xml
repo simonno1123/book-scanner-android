@@ -131,6 +131,13 @@
             android:orientation="vertical" />
 
         <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/switchLiveFrame"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="@string/live_frame" />
+
+        <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/switchSound"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
