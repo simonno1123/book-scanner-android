@@ -6,7 +6,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import javax.imageio.ImageIO
+import java.io.InputStream
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -27,10 +27,17 @@ class PageDetectorTest {
     }
 
     private fun detect(name: String, size: Int = PageDetector.SIZE): PageDetector.Result? {
-        val img = javaClass.getResourceAsStream("/pages/$name.jpg")!!.use { ImageIO.read(it) }
-        val w = img.width
-        val h = img.height
-        val argb = img.getRGB(0, 0, w, h, null, 0, w)
+        // 单元测试编译时只有 android.jar（没有 javax.imageio），运行在桌面 JDK 上，故用反射调用 ImageIO 解码 JPEG
+        val img = javaClass.getResourceAsStream("/pages/$name.jpg")!!.use { stream ->
+            Class.forName("javax.imageio.ImageIO").getMethod("read", InputStream::class.java).invoke(null, stream)
+        }!!
+        val cls = img.javaClass
+        val w = cls.getMethod("getWidth").invoke(img) as Int
+        val h = cls.getMethod("getHeight").invoke(img) as Int
+        val argb = cls.getMethod(
+            "getRGB", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType,
+            Int::class.javaPrimitiveType, IntArray::class.java, Int::class.javaPrimitiveType, Int::class.javaPrimitiveType
+        ).invoke(img, 0, 0, w, h, null, 0, w) as IntArray
         return PageDetector.detect(argb, w, h, size)
     }
 
