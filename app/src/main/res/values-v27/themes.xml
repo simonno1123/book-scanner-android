@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 8.1+：导航栏图标保持浅色（底栏始终为深色） -->
+    <style name="Theme.BookScanner" parent="Base.Theme.BookScanner">
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
