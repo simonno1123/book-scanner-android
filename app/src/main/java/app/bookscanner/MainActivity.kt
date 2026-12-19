@@ -180,6 +180,11 @@ class MainActivity : AppCompatActivity() {
             if (uri != null) exportText(uri, docx = true)
         }
 
+    private val importDocs =
+        registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+            if (uris.isNotEmpty()) importFiles(uris)
+        }
+
     private val createZip =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
             if (uri != null) export(uri, pdf = false)
@@ -566,6 +571,7 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 5, 3, "全书换风格")
         menu.menu.add(0, 7, 4, "识别全书文字（离线）")
         menu.menu.add(0, 8, 4, "搜索文字（全部书）")
+        menu.menu.add(0, 11, 2, "导入相册图片或 PDF")
         if (readAloud.speaking) menu.menu.add(0, 9, -2, "停止朗读")
         else menu.menu.add(0, 10, 4, "朗读本书（从第 1 页）")
         menu.menu.add(0, 6, 5, "导出诊断日志")
@@ -578,6 +584,7 @@ class MainActivity : AppCompatActivity() {
                 5 -> chooseBookStyle()
                 7 -> textDesk.recognizeBook(store, store.pages().filter { !store.isPending(it) })
                 8 -> searchText()
+                11 -> importDocs.launch(arrayOf("image/*", "application/pdf"))
                 9 -> readAloud.stop()
                 10 -> readFrom(store, 0, null)
                 6 -> createDiagnostics.launch("BookScanner诊断_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) + ".txt")
@@ -1454,6 +1461,52 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("关闭", null)
                     .show()
             }
+        }
+    }
+
+    // ---------------------------------------------------------------- 导入（V-14）
+
+    /** 导入图片 / PDF：每张图或每个 PDF 页面按拍摄同样的流程排队处理（当前单双页、裁边、风格设置）。 */
+    private fun importFiles(uris: List<Uri>) {
+        if (!checkStorage(starting = true)) return
+        if (detector.isRunning) setAuto(false)
+        val target = store
+        val options = settings.processOptions()
+        binding.statusText.text = "正在导入…"
+        lifecycleScope.launch {
+            var count = 0
+            var failed = 0
+            var full = false
+            withContext(Dispatchers.IO) {
+                for (uri in uris) {
+                    if (full) break
+                    runCatching {
+                        Importer.importUri(contentResolver, uri) { bmp ->
+                            try {
+                                if (StorageGuard.level(filesDir.usableSpace, options.maxEdge, options.splitSpread) ==
+                                    StorageGuard.Level.FULL
+                                ) {
+                                    full = true
+                                    error("存储空间不足")
+                                }
+                                saveOriginal(target, bmp, options, null)
+                            } finally {
+                                bmp.recycle()
+                            }
+                            count++
+                            runOnUiThread { binding.statusText.text = "正在导入第 $count 页…" }
+                        }
+                    }.onFailure { failed++ }
+                }
+            }
+            updateStatusIdle()
+            if (target === store) refreshPages(scrollToEnd = true)
+            val notes = buildList {
+                if (failed > 0) add("$failed 个文件无法读取（可能损坏或有密码）")
+                if (full) add("存储空间不足，已停止导入")
+            }.joinToString("；")
+            toast(if (count == 0) "没有导入任何页面${if (notes.isEmpty()) "" else "：$notes"}"
+                else "已导入 $count 页，正在后台处理${if (notes.isEmpty()) "" else "；$notes"}")
         }
     }
 
