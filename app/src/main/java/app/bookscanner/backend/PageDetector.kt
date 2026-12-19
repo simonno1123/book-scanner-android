@@ -61,11 +61,8 @@ object PageDetector {
             val sets = ArrayList<IntArray>()
             for (i in ids.indices) {
                 sets += intArrayOf(ids[i] + 1)
-                for (j in i + 1 until ids.size) {
-                    if (near(boxes[ids[i]], boxes[ids[j]], 0.05 * max(w, h))) {
-                        sets += intArrayOf(ids[i] + 1, ids[j] + 1)
-                    }
-                }
+                // 书脊阴影可能很宽，不限制两区域间距；合并后由填充率等条件把关
+                for (j in i + 1 until ids.size) sets += intArrayOf(ids[i] + 1, ids[j] + 1)
             }
             for (set in sets) {
                 val area = set.sumOf { boxes[it - 1].area }
@@ -81,12 +78,6 @@ object PageDetector {
     }
 
     private class Box(var area: Int, var minX: Int, var minY: Int, var maxX: Int, var maxY: Int)
-
-    private fun near(a: Box, b: Box, gap: Double): Boolean {
-        val dx = max(0, max(a.minX - b.maxX, b.minX - a.maxX))
-        val dy = max(0, max(a.minY - b.maxY, b.minY - a.maxY))
-        return dx <= gap && dy <= gap
-    }
 
     /** 4 连通标记；labels 从 1 开始，返回列表下标 = 标号 - 1。 */
     private fun label(mask: BooleanArray, w: Int, h: Int, labels: IntArray): List<Box> {
