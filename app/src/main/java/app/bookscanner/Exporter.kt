@@ -3,6 +3,7 @@ package app.bookscanner
 import android.graphics.BitmapFactory
 import app.bookscanner.backend.OcrLine
 import app.bookscanner.backend.PdfTextLayer
+import app.bookscanner.processing.OcrScript
 import app.bookscanner.processing.OfflineChineseOcr
 import java.io.InputStream
 import java.io.File
@@ -27,14 +28,29 @@ object Exporter {
         writePages(pages, out, progress, ::dimensions, null)
     }
 
-    /** Return the number of image-only pages where recognition found no text. */
-    fun writeSearchablePdf(pages: List<File>, out: OutputStream, progress: (Int) -> Unit): Int {
+    /**
+     * Return the number of image-only pages where recognition found no text.
+     * 已识别过的页直接用保存的识别行（V-08），只对没有文字的页现场识别并保存。
+     */
+    fun writeSearchablePdf(
+        pages: List<File>, out: OutputStream, progress: (Int) -> Unit,
+        script: OcrScript = OcrScript.CHINESE, texts: PageTexts? = null
+    ): Int {
         val reader = try {
-            OfflineChineseOcr()
+            OfflineChineseOcr(script)
         } catch (e: Exception) {
             throw IllegalStateException("无法启动离线识别，请重试或选择普通 PDF", e)
         }
-        return reader.use { writePages(pages, out, progress, ::dimensions, it::read) }
+        // writePages 按页序对每页调用一次 recognize，用计数对应到页面文件。
+        var index = -1
+        return reader.use { ocr ->
+            writePages(pages, out, progress, ::dimensions) { input, w, h ->
+                index++
+                val page = pages[index]
+                val saved = texts?.lines(page)?.filter { it.right <= w && it.bottom <= h }
+                saved ?: ocr.read(input, w, h).also { texts?.saveRecognition(page, it) }
+            }
+        }
     }
 
     private fun dimensions(input: InputStream): Pair<Int, Int> {

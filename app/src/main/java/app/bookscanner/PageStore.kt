@@ -32,6 +32,9 @@ class PageStore(private val dir: File) {
     private val originalsFile = File(dir, "originals.txt")
     private val correctionsFile = File(dir, "corrections.txt")
 
+    /** 每页识别出的文字（V-08 / V-09）。 */
+    val texts = PageTexts(File(dir, "text"))
+
     init {
         dir.mkdirs()
     }
@@ -640,6 +643,7 @@ class PageStore(private val dir: File) {
 
     @Synchronized
     fun clear() {
+        File(dir, "text").deleteRecursively()
         dir.listFiles()?.forEach { it.delete() }
     }
 

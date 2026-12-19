@@ -55,6 +55,11 @@ class ScanSettings(context: Context) {
         get() = prefs.getBoolean("auto_crop", true)
         set(v) = prefs.edit().putBoolean("auto_crop", v).apply()
 
+    /** 文字识别语言（V-08），默认中文（同时识别英文和数字）。 */
+    var ocrScript: app.bookscanner.processing.OcrScript
+        get() = app.bookscanner.processing.OcrScript.of(prefs.getString("ocr_script", null))
+        set(v) = prefs.edit().putString("ocr_script", v.name).apply()
+
     /** 拍摄和重新处理使用的处理选项（当前设置的快照）。 */
     fun processOptions(): ProcessOptions =
         ProcessOptions(splitSpread, rightFirst, maxEdge, splitAt, scanMode, autoCrop)
