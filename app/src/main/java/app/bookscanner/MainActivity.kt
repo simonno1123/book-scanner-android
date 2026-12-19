@@ -145,59 +145,114 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private val importPhoto = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) importOriginal(uri)
+    private val output = OutputDesk(this)
+    private val desk by lazy { ReadingDesk(this, settings) }
+    private val importPhoto = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNotEmpty()) importFiles(uris)
     }
 
-    /** Read only a single document selected by the owner. Source bytes remain untouched. */
-    private fun importOriginal(uri: Uri) {
+    private fun importFiles(uris: List<Uri>) {
         if (exporting || restylingStore != null || nextShot != null || capturing.get()) {
             return toast("请先完成当前操作")
         }
         if (!checkStorage(false) || !capturing.compareAndSet(false,true)) return
         val target = store
         val options = settings.processOptions()
+        val auto = settings.detectLayout
         val extra = settings.extraRotation
+        val stop = AtomicBoolean()
+        val panel = MaterialAlertDialogBuilder(this).setTitle("导入到《${book.name}》")
+            .setMessage("正在读取…").setCancelable(false).setNegativeButton("停止",null).show()
+        panel.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener { stop.set(true) }
         captureExecutor.execute {
             var job: CaptureQueue.Job? = null
+            var count = 0
             var error: String? = null
+            fun checkRoom() {
+                check(!stop.get() && !isDestroyed) { "已停止" }
+                check(StorageGuard.level(filesDir.usableSpace,options.maxEdge,auto || options.splitSpread) !=
+                    StorageGuard.Level.FULL) { "空间不足" }
+            }
+            fun report() {
+                count++
+                val done = count
+                runOnUiThread { if (!isDestroyed) panel.setMessage("已导入 $done 张") }
+            }
             try {
-                fun stream() = checkNotNull(contentResolver.openInputStream(uri)) { "无法打开所选图片" }
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                stream().use { BitmapFactory.decodeStream(it,null,bounds) }
-                require(bounds.outWidth > 1 && bounds.outHeight > 1) { "无法识别图片" }
-                val exif = try {
-                    stream().use { android.media.ExifInterface(it).getAttributeInt("Orientation",1) }
-                } catch (_: java.io.IOException) { 1 }
-                val decode = BitmapFactory.Options()
-                while (bounds.outWidth.toLong()*bounds.outHeight / decode.inSampleSize / decode.inSampleSize > 16000000L ||
-                    max(bounds.outWidth,bounds.outHeight)/decode.inSampleSize > 6400) decode.inSampleSize *= 2
-                val raw = checkNotNull(stream().use { BitmapFactory.decodeStream(it,null,decode) }) { "无法解码图片" }
-                try {
-                    val matrix = Matrix().apply {
-                        if (exif in listOf(2,4,5,7)) postScale(-1f,1f)
-                        val rotation = when (exif) {
-                            3,4 -> 180
-                            6,7 -> 90
-                            5,8 -> 270
-                            else -> 0
+                for (uri in uris) {
+                    checkRoom()
+                    if (contentResolver.getType(uri) == "application/pdf") {
+                        val fd = checkNotNull(contentResolver.openFileDescriptor(uri,"r"))
+                        fd.use {
+                            android.graphics.pdf.PdfRenderer(fd).use { renderer ->
+                                for (i in 0 until renderer.pageCount) {
+                                    checkRoom()
+                                    renderer.openPage(i).use { source ->
+                                        val edge = if (options.maxEdge == 0) 3200 else options.maxEdge
+                                        val scale = edge.toDouble()/max(source.width,source.height)
+                                        val bitmap = Bitmap.createBitmap(max(1,(source.width*scale).roundToInt()),
+                                            max(1,(source.height*scale).roundToInt()),Bitmap.Config.ARGB_8888)
+                                        try {
+                                            bitmap.eraseColor(android.graphics.Color.WHITE)
+                                            source.render(bitmap,null,null,android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT)
+                                            job = saveOriginal(target,bitmap,options.copy(autoCrop=false,splitSpread=false,
+                                                scanMode=ScanMode.ORIGINAL),null)
+                                            report()
+                                        } finally { bitmap.recycle() }
+                                    }
+                                }
+                            }
                         }
-                        postRotate(((rotation+extra)%360).toFloat())
+                    } else {
+                        val upright = importBitmap(uri,extra)
+                        try {
+                            val selected = if (auto) BookDetector.automatic(upright,options) else options
+                            job = saveOriginal(target,upright,selected,null)
+                            report()
+                        } finally { upright.recycle() }
                     }
-                    val upright = Bitmap.createBitmap(raw,0,0,raw.width,raw.height,matrix,true)
-                    try { job = saveOriginal(target,upright,options,null) }
-                    finally { if (upright !== raw) upright.recycle() }
-                } finally { raw.recycle() }
-            } catch (_: OutOfMemoryError) {
-                error = "图片过大，无法导入"
-            } catch (e: Exception) { error = e.message ?: "无法处理所选图片" }
+                }
+            } catch (_: OutOfMemoryError) { error = "图片过大" }
+            catch (e: Exception) { error = e.message ?: "无法读取所选文件" }
             runOnUiThread {
                 if (!isDestroyed) {
-                    onCaptureDone(target,null,job,error)
-                    if (job != null) toast("已导入，正在处理")
+                    panel.dismiss()
+                    onCaptureDone(target,null,job,null)
+                    refreshPages(true)
+                    toast("已导入 $count 张" + (error?.let { "，$it，后续文件未导入" } ?: ""))
                 }
             }
         }
+    }
+
+    private fun importBitmap(uri: Uri, extra: Int): Bitmap {
+        fun stream() = checkNotNull(contentResolver.openInputStream(uri)) { "无法打开所选图片" }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        stream().use { BitmapFactory.decodeStream(it,null,bounds) }
+        require(bounds.outWidth > 1 && bounds.outHeight > 1) { "无法识别图片" }
+        val exif = try {
+            stream().use { android.media.ExifInterface(it).getAttributeInt("Orientation",1) }
+        } catch (_: java.io.IOException) { 1 }
+        val decode = BitmapFactory.Options().apply { inSampleSize = 1 }
+        while (bounds.outWidth.toLong()*bounds.outHeight / decode.inSampleSize / decode.inSampleSize > 16000000L ||
+            max(bounds.outWidth,bounds.outHeight)/decode.inSampleSize > 6400) decode.inSampleSize *= 2
+        val raw = checkNotNull(stream().use { BitmapFactory.decodeStream(it,null,decode) }) { "无法解码图片" }
+        var result: Bitmap? = null
+        try {
+            val matrix = Matrix().apply {
+                if (exif in listOf(2,4,5,7)) postScale(-1f,1f)
+                val rotation = when (exif) {
+                    3,4 -> 180
+                    6,7 -> 90
+                    5,8 -> 270
+                    else -> 0
+                }
+                postRotate(((rotation+extra)%360).toFloat())
+            }
+            val upright = Bitmap.createBitmap(raw,0,0,raw.width,raw.height,matrix,true)
+            result = upright
+            return upright
+        } finally { if (!raw.isRecycled && raw !== result) raw.recycle() }
     }
 
     private val createSearchablePdf =
@@ -260,6 +315,16 @@ class MainActivity : AppCompatActivity() {
             toast("已取消")
         }
         binding.btnExport.setOnClickListener { chooseExport() }
+        binding.btnImport.setOnClickListener { pickFiles() }
+        binding.btnText.setOnClickListener {
+            if (detector.isRunning) setAuto(false)
+            desk.menu(book)
+        }
+        lifecycleScope.launch(Dispatchers.IO) {
+            File(cacheDir, "outgoing").listFiles()?.filter {
+                System.currentTimeMillis() - it.lastModified() > 24L*60*60*1000
+            }?.forEach { it.deleteRecursively() }
+        }
         binding.btnMore.setOnClickListener { showMoreMenu() }
         binding.pageCount.setOnClickListener { showBookshelf() }
         binding.btnMode.setOnClickListener { toggleSpreadMode() }
@@ -298,6 +363,7 @@ class MainActivity : AppCompatActivity() {
         analysisExecutor.shutdown()
         captureExecutor.shutdown()
         if (ProcessingQueue.listener === onProcessedListener) ProcessingQueue.listener = null
+        desk.stop()
         shutter.release()
     }
 
@@ -346,7 +412,7 @@ class MainActivity : AppCompatActivity() {
                             val ratio0 = image.width.toFloat()/image.height
                             val aspect = if (image.imageInfo.rotationDegrees % 180 == 0) ratio0 else 1f/ratio0
                             val frames = try {
-                                BookDetector.preview(image,extra,options)
+                                BookDetector.preview(image,extra,options,settings.detectLayout)
                             } catch (_: Exception) { emptyList() }
                               catch (_: LinkageError) { emptyList() }
                               catch (_: OutOfMemoryError) { emptyList() }
@@ -425,7 +491,8 @@ class MainActivity : AppCompatActivity() {
         binding.statusText.text = when (state) {
             PageTurnDetector.State.IDLE -> when {
                 !settings.autoCrop -> "手动取景 · 已关闭自动裁边"
-                binding.splitOverlay.frames.isNotEmpty() -> "已识别纸面 · 核对绿框后拍摄"
+                binding.splitOverlay.frames.isNotEmpty() -> if (binding.splitOverlay.frames.size == 2) "已识别双页" else "已识别单页"
+                settings.detectLayout -> "让纸张四角完整入镜"
                 settings.splitSpread -> "请让两页完整入镜，书脊朝上或下"
                 else -> "请让单页四角完整入镜"
             }
@@ -457,6 +524,7 @@ class MainActivity : AppCompatActivity() {
 
         val extraRotation = settings.extraRotation
         val options = settings.processOptions()
+        val autoLayout = settings.detectLayout
         val target = store // 拍摄期间切换书架，照片仍存入拍摄时的那本书
         val action = nextShot?.takeIf { it.store === target }
 
@@ -473,7 +541,8 @@ class MainActivity : AppCompatActivity() {
                         throw t
                     }
                     try {
-                        job = saveOriginal(target, upright, options, action)
+                        val selected = if (autoLayout) BookDetector.automatic(upright,options) else options
+                        job = saveOriginal(target, upright, selected, action)
                     } finally {
                         upright.recycle()
                     }
@@ -606,7 +675,7 @@ class MainActivity : AppCompatActivity() {
     private fun checkStorage(starting: Boolean): Boolean {
         val free = filesDir.usableSpace
         val maxEdge = settings.maxEdge
-        val spread = settings.splitSpread
+        val spread = settings.splitSpread || settings.detectLayout
         when (StorageGuard.level(free, maxEdge, spread)) {
             StorageGuard.Level.FULL -> {
                 if (detector.isRunning) setAuto(false)
@@ -628,6 +697,11 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------- 更多菜单
 
+    private fun pickFiles() {
+        if (detector.isRunning) setAuto(false)
+        importPhoto.launch(arrayOf("image/jpeg","image/png","image/webp","application/pdf"))
+    }
+
     private fun showMoreMenu() {
         val menu = PopupMenu(this, binding.btnMore)
         val flagged = store.reviewItems().size
@@ -637,7 +711,7 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 3, 2, "扫描设置")
         menu.menu.add(0, 5, 3, "全书换风格")
         menu.menu.add(0, 6, 4, "导出诊断日志")
-        menu.menu.add(0, 7, 5, "导入原图扫描")
+        menu.menu.add(0, 7, 5, "导入图片 / PDF（可多选）")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> toggleTorch()
@@ -645,10 +719,7 @@ class MainActivity : AppCompatActivity() {
                 3 -> showSettings()
                 4 -> showReview()
                 5 -> chooseBookStyle()
-                7 -> {
-                    if (detector.isRunning) setAuto(false)
-                    importPhoto.launch(arrayOf("image/jpeg","image/png"))
-                }
+                7 -> pickFiles()
                 6 -> createDiagnostics.launch("BookScanner诊断_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) + ".txt")
             }
             true
@@ -870,7 +941,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun pageActions(index: Int, page: File) {
         val count = store.pages().size
-        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）", "从原图校正边界")
+        if (detector.isRunning) setAuto(false)
+        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）", "从原图校正边界", "拉直 / 去手指 / 去笔迹", "文字识别 / 朗读", "发送此页", "另存为 JPG / Word / PDF 等")
         MaterialAlertDialogBuilder(this)
             .setTitle("第 ${index + 1} 页")
             .setItems(items) { _, which ->
@@ -878,6 +950,23 @@ class MainActivity : AppCompatActivity() {
                     0 -> chooseRetake(index, page)
                     5 -> showStyles(index, page)
                     6 -> startCorrection(index, page)
+                    7,8,9,10 -> {
+                        val target = store
+                        if (target.indexOf(page) < 0 || target.status(page) !in setOf(PageStatus.READY,PageStatus.REVIEW) ||
+                            restylingStore != null) return@setItems toast("请先完成处理并重新打开此页")
+                        when (which) {
+                            7 -> Retouch(this,page) { bmp ->
+                                val pos = target.indexOf(page)
+                                check(pos >= 0)
+                                val copy = target.save(bmp,pos+1,95)
+                                lastShot = LastShot(target,"",0L,emptyList(),listOf(copy))
+                                refreshPages()
+                                toast("副本已插到第 ${pos+2} 页，可撤销")
+                            }.show()
+                            8 -> desk.open(book,page)
+                            else -> output.choose(target,listOf(page),safeFileName(book.name)+"_${index+1}",settings.script,which == 9)
+                        }
+                    }
                     1 -> {
                         if (detector.isRunning) setAuto(false)
                         setNextShot(NextShot.Insert(store, index))
@@ -931,6 +1020,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPage(index: Int, page: File) {
+        if (detector.isRunning) setAuto(false)
         val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(page.absolutePath, opts)
         var sample = 1
@@ -1153,9 +1243,13 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------- 单页 / 双页与分割线
 
     private fun toggleSpreadMode() {
-        settings.splitSpread = !settings.splitSpread
-        updateSplitUi()
-        toast(if (settings.splitSpread) "双页模式：绿框表示识别结果，拖动黄点可手动指定书脊" else "单页模式")
+        MaterialAlertDialogBuilder(this).setTitle("扫描模式")
+            .setItems(arrayOf("自动判断单页或双页", "单页 · 文件与票据", "双页 · 展开的书")) { _, n ->
+                settings.detectLayout = n == 0
+                settings.splitSpread = n == 2
+                if (n == 0) { settings.autoCrop = true; settings.splitAt = 0.5f }
+                updateSplitUi()
+            }.show()
     }
 
     private fun resetSplit() {
@@ -1166,7 +1260,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSplitUi() {
         val spread = settings.splitSpread
-        binding.btnMode.text = getString(if (spread) R.string.mode_double else R.string.mode_single)
+        binding.btnMode.text = if (settings.detectLayout) "自动判页" else getString(if (spread) R.string.mode_double else R.string.mode_single)
         binding.btnResetSplit.visibility = if (spread) View.VISIBLE else View.GONE
         binding.splitOverlay.spread = spread
         binding.splitOverlay.frames = emptyList()
@@ -1318,8 +1412,21 @@ class MainActivity : AppCompatActivity() {
         val name = safeFileName(book.name) + "_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         MaterialAlertDialogBuilder(this)
             .setTitle("导出 ${pages.size} 页为")
-            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF（离线中文识别）", "原始照片（ZIP，未经处理）")) { _, which ->
+            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF · ${settings.script.label}", "原始照片 ZIP", "另存为 Word / TXT / 图片等", "分享 / 发送到电脑", "选择页码范围")) { _, which ->
                 when (which) {
+                    4 -> output.choose(store,pages,name,settings.script,false)
+                    5 -> MaterialAlertDialogBuilder(this).setTitle("发送到电脑")
+                        .setMessage("生成文件后，在系统分享中选择快速分享、蓝牙或已安装的传输工具。请核对接收设备。")
+                        .setPositiveButton("选择格式") { _, _ -> output.choose(store,pages,name,settings.script,true) }
+                        .setNegativeButton("取消",null).show()
+                    6 -> askName("可用页序号，例如 1-3,5", "1-${pages.size}") { input ->
+                        val selection = runCatching { TextDocument.range(input,pages.size).map { pages[it] } }.getOrNull()
+                        if (selection == null) toast("页码范围无效")
+                        else MaterialAlertDialogBuilder(this).setTitle("已选 ${selection.size} 页")
+                            .setItems(arrayOf("另存为", "分享 / 发送到电脑")) { _, method ->
+                                output.choose(store,selection,name,settings.script,method == 1)
+                            }.show()
+                    }
                     0 -> createPdf.launch("$name.pdf")
                     1 -> createZip.launch("$name.zip")
                     3 -> createOriginalsZip.launch("${name}_原始照片.zip")
@@ -1427,7 +1534,7 @@ class MainActivity : AppCompatActivity() {
                             runOnUiThread { binding.statusText.text = "正在导出 $done/${pages.size}" }
                         }
                         when {
-                            searchable -> emptyPages = Exporter.writeSearchablePdf(pages, os, progress)
+                            searchable -> emptyPages = Exporter.searchable(pages, os, settings.script, progress)
                             pdf -> Exporter.writePdf(pages, os, progress)
                             else -> Exporter.writeZip(pages, os, progress)
                         }
@@ -1473,7 +1580,18 @@ class MainActivity : AppCompatActivity() {
         d.seekStable.progress = ((settings.stableMillis - 300) / 100).toInt()
         d.seekRotation.progress = settings.extraRotation / 90
         d.seekResolution.progress = settings.resolutionIndex
+        d.switchDetect.isChecked = settings.detectLayout
         d.switchSplit.isChecked = settings.splitSpread
+        d.switchSplit.isEnabled = !d.switchDetect.isChecked
+        d.switchAutoCrop.isEnabled = !d.switchDetect.isChecked
+        d.switchDetect.setOnCheckedChangeListener { _, enabled ->
+            if (enabled) {
+                d.switchSplit.isChecked = false
+                d.switchAutoCrop.isChecked = true
+            }
+            d.switchSplit.isEnabled = !enabled
+            d.switchAutoCrop.isEnabled = !enabled
+        }
         d.switchRightFirst.isChecked = settings.rightFirst
         d.switchSound.isChecked = settings.sound
         d.switchAutoCrop.isChecked = settings.autoCrop
@@ -1499,6 +1617,7 @@ class MainActivity : AppCompatActivity() {
                 settings.stableMillis = 300L + d.seekStable.progress * 100L
                 settings.extraRotation = d.seekRotation.progress * 90
                 settings.resolutionIndex = d.seekResolution.progress
+                settings.detectLayout = d.switchDetect.isChecked
                 settings.splitSpread = d.switchSplit.isChecked
                 settings.rightFirst = d.switchRightFirst.isChecked
                 settings.sound = d.switchSound.isChecked

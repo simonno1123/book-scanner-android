@@ -8,6 +8,7 @@
 
 | 编号 | 任务 | 状态 | 备注 |
 |---|---|---|---|
+| SOLO-02 | 独立版扫描、文字处理和导出 | 进行中 | PR #29 · codex/whole-book-scan · 自动判页、批量导入、去笔迹及手指、拉直、离线识别与校对、搜索、朗读、分享及 Word/TXT。详见 README。 |
 | BE-01 | SplitPlanner 分页坐标计算与测试 | 完成 | PR #2 · codex/backend-split-planner，单页、偏心分割、逆序及边界测试 |
 | BE-01b | 在 `processing/DefaultPageProcessor` 中改用 SplitPlanner（使用 `options.splitAt`） | 完成 | PR #8 · codex/backend-processor-split · 按当前分割位置和页序裁切，异常比例回退到中线 |
 | BE-02 | 拍摄分组 captureId / revision、每页处理状态与结果通道（queued/processing/ready/review/failed） | 完成 | PR #10 · codex/backend-capture-results · 接口见 OFFLINE_SCAN.md |
@@ -39,6 +40,7 @@
 
 | 事项 | 说明 |
 |---|---|
+| SOLO-02 · 真机验收 | 请核对自动判页是否裁字、去手指和笔迹副本是否误删正文、离线语音及电脑接收端是否可用。只用非敏感素材。 |
 | IMG-01 · 验收样张 | 请用「导出 → 原始照片（ZIP，未经处理）」提供 10–20 张无敏感内容的实拍原图，尽量覆盖未裁掉桌面、偏心双页切断正文、黑白模式误处理背景的场景。如有同页 vFlat 成品可一并对照。请通过私密渠道提供，不要上传到公开仓库。 |
 | 真机验收 | OFFLINE_SCAN.md「端到端验收」需在真机上完成（飞行模式、连续 100 页等）。C-08、BE-05 接入后按 BE-03b 分组记录误报率、裁字率、检测与校正耗时及峰值 PSS |
 

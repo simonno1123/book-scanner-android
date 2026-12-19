@@ -77,6 +77,9 @@ dependencies {
     testImplementation("org.apache.pdfbox:pdfbox:2.0.32")
     // Bundled Chinese model. Do not substitute a Play Services download.
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-korean:16.0.1")
+    implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
     val camerax = "1.4.1"
 
     implementation("androidx.core:core-ktx:1.15.0")

@@ -29,8 +29,12 @@ object Exporter {
 
     /** Return the number of image-only pages where recognition found no text. */
     fun writeSearchablePdf(pages: List<File>, out: OutputStream, progress: (Int) -> Unit): Int {
+        return searchable(pages, out, app.bookscanner.processing.Script.ZH, progress)
+    }
+
+    fun searchable(pages: List<File>, out: OutputStream, script: app.bookscanner.processing.Script, progress: (Int) -> Unit): Int {
         val reader = try {
-            OfflineChineseOcr()
+            OfflineChineseOcr(script)
         } catch (e: Exception) {
             throw IllegalStateException("无法启动离线识别，请重试或选择普通 PDF", e)
         }

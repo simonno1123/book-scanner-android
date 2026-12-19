@@ -104,6 +104,13 @@
             android:text="@string/auto_crop" />
 
         <androidx.appcompat.widget.SwitchCompat
+            android:id="@+id/switchDetect"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="自动判断单页或双页" />
+
+        <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/switchSplit"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

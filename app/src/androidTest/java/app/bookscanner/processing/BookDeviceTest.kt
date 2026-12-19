@@ -60,6 +60,33 @@ class BookDeviceTest {
         }
     }
 
+    @Test fun ocrEditsAndPrivateShare() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val dir = File(ctx.cacheDir, "outgoing/booktest")
+        val store = PageStore(dir)
+        val bitmap = Bitmap.createBitmap(1200,500,Bitmap.Config.ARGB_8888)
+        try {
+            bitmap.eraseColor(android.graphics.Color.WHITE)
+            android.graphics.Canvas(bitmap).drawText("Book scanner 2026",50f,230f,
+                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 105f })
+            val page = store.save(bitmap)
+            val value = OfflineChineseOcr().use { it.text(page) }
+            assertTrue(value, "2026" in value)
+            store.saveText(page,"校订后的文字")
+            val replaced = store.replace(page, bitmap)
+            assertNull(store.text(replaced))
+            assertTrue(store.undoReplace(replaced,page))
+            assertEquals("校订后的文字", store.text(page))
+            val uri = androidx.core.content.FileProvider.getUriForFile(ctx,ctx.packageName+".share",page)
+            assertEquals(255,ctx.contentResolver.openInputStream(uri)!!.use { it.read() })
+            assertTrue(runCatching {
+                androidx.core.content.FileProvider.getUriForFile(ctx,ctx.packageName+".share",File(ctx.filesDir,"private.jpg"))
+            }.isFailure)
+            store.delete(page)
+            assertNull(store.text(store.save(bitmap)))
+        } finally { bitmap.recycle(); dir.deleteRecursively() }
+    }
+
     @Test fun bundledModelFindsBothEnds() {
         val inst = InstrumentationRegistry.getInstrumentation()
         BookDetector.install(inst.targetContext)
@@ -74,6 +101,7 @@ class BookDeviceTest {
         assertEquals(0.574f,out[14],0.035f)
         val processor = DefaultPageProcessor()
         val options = ProcessOptions(true,false,2400)
+        assertTrue(BookDetector.automatic(photo, options.copy(splitSpread=false)).splitSpread)
         val folder = java.io.File(inst.targetContext.filesDir,"samples").apply { mkdirs() }
         fun save(b: Bitmap, name: String) {
             java.io.File(folder,name+".png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG,100,it) }

@@ -5,9 +5,9 @@
     <string name="settings">设置</string>
     <string name="clear">书架</string>
     <string name="undo">撤销</string>
-    <string name="start_auto">开始自动</string>
+    <string name="start_auto">自动拍</string>
     <string name="pause_auto">暂停</string>
-    <string name="shoot">拍一张</string>
+    <string name="shoot">拍摄</string>
     <string name="export">完成</string>
     <string name="sensitivity">翻页灵敏度</string>
     <string name="stable_time">稳定等待时间</string>

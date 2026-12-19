@@ -102,7 +102,9 @@ internal fun scanBook(photo: Bitmap, options: ProcessOptions): List<ScannedPage>
         if (options.splitSpread) error("未确认双页书脊，请核对旋转和双页设置，或关闭自动裁边后手动分割")
         // A sheet of paper is not necessarily classified as a book.
         val sheet = PageImaging.analyze(photo, true).second
-            ?: error("未确认纸张边界，请校正边界或重拍")
+            ?: return listOf(scanPage(photo, options.copy(autoCrop = false), null).copy(
+                quality = PageOutcome.Review("未确认边界，已保留整图，请核对")
+            ))
         return renderBook(photo, options, listOf(sheet))
     }
     return renderBook(photo, options, frames)

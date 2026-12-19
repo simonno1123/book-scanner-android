@@ -352,6 +352,7 @@ class PageStore(private val dir: File) {
         val revision = nextRevision(first.captureId)
         val files = staged.map { s ->
             val f = nextFile()
+            note(f).delete()
             check(s.image.renameTo(f)) { "无法保存页面" }
             s.thumb.renameTo(thumbFor(f))
             f
@@ -541,6 +542,7 @@ class PageStore(private val dir: File) {
         placeholderThumb.renameTo(parkedThumb)
         val files = staged.map { s ->
             val f = nextFile()
+            note(f).delete()
             check(s.image.renameTo(f)) { "无法保存页面" }
             s.thumb.renameTo(thumbFor(f))
             f
@@ -618,6 +620,9 @@ class PageStore(private val dir: File) {
     @Synchronized
     fun purgeBackups() {
         dir.listFiles { f -> f.name.startsWith(BAK) }?.forEach { it.delete() }
+        dir.listFiles { f -> f.name.startsWith("ocr_p_") && f.name.endsWith(".jpg.txt") }
+            ?.filterNot { File(dir, it.name.removePrefix("ocr_").removeSuffix(".txt")).isFile }
+            ?.forEach { it.delete() }
         // 备份删除后，只属于备份的状态记录也一并清掉
         val m = marks()
         val live = m.filterKeys { File(dir, it).exists() }
@@ -659,6 +664,7 @@ class PageStore(private val dir: File) {
 
     private fun writeImage(bmp: Bitmap, quality: Int): File {
         val file = nextFile()
+        note(file).delete()
         val tmp = File(dir, file.name + ".tmp")
         FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, quality, it) }
         if (!tmp.renameTo(file)) {
@@ -757,7 +763,29 @@ class PageStore(private val dir: File) {
         }
     }
 
+    // Keep edits with the image across reordering and undo. Never inherit text
+    // from a previous image when a deleted page number is reused.
+    private fun note(page: File) = File(dir, "ocr_" + page.name + ".txt")
+
+    @Synchronized
+    fun text(page: File): String? {
+        require(page.parentFile == dir && page.isFile) { "页面已变化，请重新选择" }
+        return note(page).takeIf { it.isFile }?.readText()
+    }
+
+    @Synchronized
+    fun saveText(page: File, text: String) {
+        require(page.parentFile == dir && page.isFile && !isPending(page)) { "页面已变化，请重新选择" }
+        val dst = note(page)
+        val tmp = File(dir, dst.name + ".tmp")
+        try {
+            tmp.writeText(text)
+            check(tmp.renameTo(dst)) { "无法写入文字" }
+        } finally { tmp.delete() }
+    }
+
     private fun deleteFiles(page: File) {
+        note(page).delete()
         page.delete()
         thumbFor(page).delete()
     }

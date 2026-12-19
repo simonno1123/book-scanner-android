@@ -84,7 +84,14 @@ object BookDetector {
             .map { BookLayout.refine(it,gray) }
     }
 
-    fun preview(image: ImageProxy, extra: Int, options: ProcessOptions): List<PaperFrame> {
+    fun automatic(photo: Bitmap, options: ProcessOptions): ProcessOptions {
+        val split = try {
+            BookLayout.decode(predict(photo), true, 0.5f, false).size == 2
+        } catch (_: Exception) { false } catch (_: LinkageError) { false }
+        return options.copy(splitSpread = split, splitAt = 0.5f, autoCrop = true)
+    }
+
+    fun preview(image: ImageProxy, extra: Int, options: ProcessOptions, auto: Boolean = false): List<PaperFrame> {
         val plane = image.planes[0]
         val buffer = plane.buffer.duplicate()
         val offset = buffer.position()
@@ -94,6 +101,11 @@ object BookDetector {
             buffer.get(offset + y*stride + x*step).toInt() and 255
         }
         val prediction = infer(gray,(image.imageInfo.rotationDegrees + extra) % 360)
+        if (auto) {
+            val both = BookLayout.decode(prediction, true, 0.5f, false)
+            if (both.isNotEmpty()) return both
+            return BookLayout.decode(prediction, false, 0.5f, false)
+        }
         return BookLayout.decode(prediction,options.splitSpread,options.splitAt,false)
     }
 }
