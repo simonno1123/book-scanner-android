@@ -1,8 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.BookScanner" parent="Theme.Material3.Dark.NoActionBar">
+    <!--
+        主题跟随系统（V-18）：本文件为浅色，values-night/themes.xml 为深色（与旧版外观相同）。
+        拍摄界面叠在相机画面上，顶栏、底栏始终用深色（ThemeOverlay.BookScanner.Camera），
+        浅色只作用于对话框、菜单、文字查看与设置等界面。
+    -->
+    <style name="Base.Theme.BookScanner" parent="Theme.Material3.Light.NoActionBar">
+        <!-- 深琥珀色：白底上对比度约 6.6:1 -->
+        <item name="colorPrimary">#7A5600</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <!-- 窗口底色是相机画面的背景，保持黑色 -->
+        <item name="android:windowBackground">#000000</item>
+        <!-- 系统栏叠在深色顶栏、底栏上：透明底色 + 浅色图标 -->
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+    <style name="Theme.BookScanner" parent="Base.Theme.BookScanner" />
+
+    <!-- 拍摄界面顶栏、底栏：无论系统深浅色都用深色，金色强调色 -->
+    <style name="ThemeOverlay.BookScanner.Camera" parent="ThemeOverlay.Material3.Dark">
         <item name="colorPrimary">#F2B134</item>
         <item name="colorOnPrimary">#1A1A1A</item>
-        <item name="android:windowBackground">#000000</item>
     </style>
 </resources>

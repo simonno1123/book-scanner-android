@@ -39,6 +39,7 @@
     <!-- 顶部：状态 + 画面变化指示条 + 工具按钮 -->
     <LinearLayout
         android:id="@+id/topBar"
+        android:theme="@style/ThemeOverlay.BookScanner.Camera"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="#A6000000"
@@ -137,6 +138,7 @@
     <!-- 底部：缩略图 + 主操作 -->
     <LinearLayout
         android:id="@+id/bottomPanel"
+        android:theme="@style/ThemeOverlay.BookScanner.Camera"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
         android:background="#A6000000"
