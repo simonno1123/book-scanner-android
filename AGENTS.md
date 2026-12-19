@@ -1,5 +1,7 @@
 # 协作说明
 
+> **负责人决定（2026-12-19）**：主线（本仓库 `main`，包名 `app.bookscanner`）是 Claude 独立开发的版本，与 Codex 的版本无关。Claude 不与 Codex 协作、不审查或合并 `codex/` 分支和 PR #29，也不使用其代码。
+>
 > **负责人决定（2026-12-17）**：本项目改由 Claude 单独完成，不再与 Codex 配合。下文关于 Claude / Codex 分工、`@codex` 召唤、互相审查与接力的约定暂停执行；所有代码（含 `processing/`、`backend/` 算法与 OCR）由 Claude 负责。其余工程约定（分支、PR、CI、数据存储、离线要求）继续有效。
 
 # 原协作说明（Claude × Codex，已暂停）
