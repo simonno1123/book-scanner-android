@@ -117,6 +117,19 @@
             android:layout_marginTop="8dp"
             android:text="@string/right_first" />
 
+        <TextView
+            android:id="@+id/labelOcrScript"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="@string/ocr_script" />
+
+        <RadioGroup
+            android:id="@+id/groupOcrScript"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical" />
+
         <androidx.appcompat.widget.SwitchCompat
             android:id="@+id/switchSound"
             android:layout_width="match_parent"

@@ -51,6 +51,7 @@ import app.bookscanner.processing.OriginalCorrection
 import app.bookscanner.processing.PageAction
 import app.bookscanner.processing.PageImaging
 import app.bookscanner.processing.PageStatus
+import app.bookscanner.processing.OcrScript
 import app.bookscanner.processing.ProcessOptions
 import app.bookscanner.processing.PageProcessors
 import app.bookscanner.processing.ScanMode
@@ -75,6 +76,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var settings: ScanSettings
     private lateinit var books: BookStore
+    private lateinit var textDesk: TextDesk
     private lateinit var book: BookStore.Book
     private val store: PageStore get() = book.pages
     private lateinit var adapter: ThumbAdapter
@@ -165,6 +167,18 @@ class MainActivity : AppCompatActivity() {
             if (uri != null) exportDiagnostics(uri)
         }
 
+    private val createTxt =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+            if (uri != null) exportText(uri, docx = false)
+        }
+
+    private val createDocx =
+        registerForActivityResult(
+            ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        ) { uri ->
+            if (uri != null) exportText(uri, docx = true)
+        }
+
     private val createZip =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
             if (uri != null) export(uri, pdf = false)
@@ -181,6 +195,9 @@ class MainActivity : AppCompatActivity() {
 
         CrashLog.install(filesDir, deviceLine())
         settings = ScanSettings(this)
+        textDesk = TextDesk(this, { settings.ocrScript }) { msg ->
+            if (msg == null) updateStatusIdle() else binding.statusText.text = msg
+        }
         books = BookStore(this)
         book = books.current()
         analysisExecutor = Executors.newSingleThreadExecutor()
@@ -542,7 +559,8 @@ class MainActivity : AppCompatActivity() {
         menu.menu.add(0, 2, 1, "书架")
         menu.menu.add(0, 3, 2, "扫描设置")
         menu.menu.add(0, 5, 3, "全书换风格")
-        menu.menu.add(0, 6, 4, "导出诊断日志")
+        menu.menu.add(0, 7, 4, "识别全书文字（离线）")
+        menu.menu.add(0, 6, 5, "导出诊断日志")
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> toggleTorch()
@@ -550,6 +568,7 @@ class MainActivity : AppCompatActivity() {
                 3 -> showSettings()
                 4 -> showReview()
                 5 -> chooseBookStyle()
+                7 -> textDesk.recognizeBook(store, store.pages().filter { !store.isPending(it) })
                 6 -> createDiagnostics.launch("BookScanner诊断_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date()) + ".txt")
             }
             true
@@ -774,13 +793,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun pageActions(index: Int, page: File) {
         val count = store.pages().size
-        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）")
+        val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）",
+            "文字（识别 / 编辑 / 复制）")
         MaterialAlertDialogBuilder(this)
             .setTitle("第 ${index + 1} 页")
             .setItems(items) { _, which ->
                 when (which) {
                     0 -> chooseRetake(index, page)
                     5 -> showStyles(index, page)
+                    6 -> if (store.isPending(page)) toast("此页正在处理，请稍候") else textDesk.showPage(store, page, index)
                     1 -> {
                         if (detector.isRunning) setAuto(false)
                         setNextShot(NextShot.Insert(store, index))
@@ -1214,14 +1235,17 @@ class MainActivity : AppCompatActivity() {
         val name = safeFileName(book.name) + "_" + SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
         MaterialAlertDialogBuilder(this)
             .setTitle("导出 ${pages.size} 页为")
-            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF（离线中文识别）", "原始照片（ZIP，未经处理）")) { _, which ->
+            .setItems(arrayOf("PDF 文件", "图片压缩包（ZIP）", "可搜索 PDF（离线识别）", "原始照片（ZIP，未经处理）",
+                "文字（TXT）", "Word 文档（DOCX）")) { _, which ->
                 when (which) {
+                    4 -> createTxt.launch("$name.txt")
+                    5 -> createDocx.launch("$name.docx")
                     0 -> createPdf.launch("$name.pdf")
                     1 -> createZip.launch("$name.zip")
                     3 -> createOriginalsZip.launch("${name}_原始照片.zip")
                     2 -> MaterialAlertDialogBuilder(this)
                         .setTitle("为本次导出识别文字")
-                        .setMessage("使用随包 ML Kit 在本机逐页识别，应用无联网权限。可搜索文字可能有误，请核对原图。识别比普通导出耗时更长。")
+                        .setMessage("识别语言：${settings.ocrScript.label}（可在扫描设置中更改）。已识别过的页直接使用保存的文字位置，其余页在本机逐页识别，应用无联网权限。可搜索文字可能有误，请核对原图。")
                         .setNegativeButton("取消", null)
                         .setPositiveButton("继续") { _, _ -> createSearchablePdf.launch("${name}_OCR.pdf") }
                         .show()
@@ -1309,6 +1333,7 @@ class MainActivity : AppCompatActivity() {
         val pages = exportSnapshot
         if (pages.isEmpty()) return
         val skipped = exportSkipped
+        val target = store
         exporting = true
         if (detector.isRunning) setAuto(false)
         binding.statusText.text = "正在导出 0/${pages.size}"
@@ -1323,7 +1348,7 @@ class MainActivity : AppCompatActivity() {
                             runOnUiThread { binding.statusText.text = "正在导出 $done/${pages.size}" }
                         }
                         when {
-                            searchable -> emptyPages = Exporter.writeSearchablePdf(pages, os, progress)
+                            searchable -> emptyPages = Exporter.writeSearchablePdf(pages, os, progress, settings.ocrScript, target.texts)
                             pdf -> Exporter.writePdf(pages, os, progress)
                             else -> Exporter.writeZip(pages, os, progress)
                         }
@@ -1347,6 +1372,18 @@ class MainActivity : AppCompatActivity() {
                     .setPositiveButton("知道了", null)
                     .show()
             }
+        }
+    }
+
+    /** 导出 TXT / Word（V-12）：没识别过的页先离线识别并保存。 */
+    private fun exportText(uri: Uri, docx: Boolean) {
+        val pages = exportSnapshot
+        if (pages.isEmpty()) return
+        exporting = true
+        if (detector.isRunning) setAuto(false)
+        textDesk.export(store, pages, uri, docx, book.name) {
+            exporting = false
+            exportSnapshot = emptyList()
         }
     }
 
@@ -1376,6 +1413,15 @@ class MainActivity : AppCompatActivity() {
         val modeButtons = listOf(d.radioScanColor, d.radioScanGray, d.radioScanBw, d.radioScanOriginal)
         ScanSettings.SCAN_MODES.forEachIndexed { i, mode -> modeButtons[i].text = ScanSettings.scanModeLabel(mode) }
         modeButtons[ScanSettings.SCAN_MODES.indexOf(settings.scanMode).coerceAtLeast(0)].isChecked = true
+        val scripts = OcrScript.values().toList()
+        val scriptButtons = scripts.map { sc ->
+            android.widget.RadioButton(this).apply {
+                id = View.generateViewId()
+                text = sc.label
+                d.groupOcrScript.addView(this)
+            }
+        }
+        scriptButtons[scripts.indexOf(settings.ocrScript)].isChecked = true
 
         sensLabel(d.seekSensitivity.progress)
         stableLabel(d.seekStable.progress)
@@ -1401,6 +1447,8 @@ class MainActivity : AppCompatActivity() {
                 settings.autoCrop = d.switchAutoCrop.isChecked
                 val picked = modeButtons.indexOfFirst { it.isChecked }
                 if (picked >= 0) settings.scanMode = ScanSettings.SCAN_MODES[picked]
+                val pickedScript = scriptButtons.indexOfFirst { it.isChecked }
+                if (pickedScript >= 0) settings.ocrScript = scripts[pickedScript]
                 applySettings()
                 updateSplitUi()
             }
