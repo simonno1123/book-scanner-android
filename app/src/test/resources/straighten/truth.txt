@@ -1,0 +1,15 @@
+tilt_p1_5 1.50
+tilt_m2_5 -2.50
+tilt_p4 4.00
+tilt_m0_8 -0.80
+tilt_p2_dense 2.00
+tilt_m3_large -3.00
+figure_p3 3.00
+columns_m1_8 -1.80
+shadow_p2_2 2.20
+flat_0 none
+tiny_0_15 none
+curved_lines none
+mixed_columns none
+blank none
+photo none

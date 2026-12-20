@@ -46,6 +46,19 @@ class PageTexts(private val dir: File) {
         write(file(page, "edited"), "")
     }
 
+    /**
+     * 页面换成同内容的新图（如 V-13 拉直）时，把文字带到新页：识别行按 [mapLines] 换算位置，
+     * 给人看的文字与「已编辑」标记原样复制。原页的记录保留（撤销后仍可用）。
+     */
+    @Synchronized
+    fun carry(from: File, to: File, mapLines: (List<OcrLine>) -> List<OcrLine>) {
+        val txt = file(from, "txt").takeIf { it.exists() } ?: return
+        dir.mkdirs()
+        lines(from)?.let { write(file(to, "lines"), PageTextFormat.serializeLines(mapLines(it))) }
+        write(file(to, "txt"), txt.readText())
+        if (isEdited(from)) write(file(to, "edited"), "") else file(to, "edited").delete()
+    }
+
     /** 删除不属于 [keep]（页面文件名）的文字记录。 */
     @Synchronized
     fun prune(keep: Set<String>) {
