@@ -110,15 +110,23 @@ class SpineDroopTest {
     /** 书页检测器（直线拟合）→ 弯曲估计：结果不比检测框差；应展平的样张贴合纸边。 */
     @Test fun fitsSpineDroopAfterDetector() {
         var found = 0
+        val report = StringBuilder()
+        var ok = true
         for (s in samples) {
             val img = load(s.name)
-            val r = PageDetector.detect(img.argb, img.w, img.h) ?: continue
+            val r = PageDetector.detect(img.argb, img.w, img.h)
+            if (r == null) {
+                report.append("${s.name}: 未检测到\n")
+                continue
+            }
             found++
             val f = PageBow.refine(img.argb, img.w, img.h, r.frame)
             val before = curveError(r.frame, s)
             val after = curveError(f, s)
-            assertTrue("${s.name}: 偏差 $after（检测框 $before）", after <= before + 0.002)
-            if (s.expect == "flatten") assertTrue("${s.name}: 偏差 $after（检测框 $before）", after <= 0.01)
+            val pass = after <= before + 0.002 && (s.expect != "flatten" || after <= 0.01)
+            if (!pass) ok = false
+            report.append("${s.name}: 偏差 $after（检测框 $before）droop=${f.droopStart} " +
+                "框=${listOf(r.frame.tl, r.frame.tr, r.frame.br, r.frame.bl)} ${if (pass) "" else "✗"}\n")
             // 采用的裁边（含余量）网格有效，书脊下沉随框保留
             val crop = DetectedCrop.accept(r.copy(frame = f), null)
             if (crop != null && f.droopStart != 0.0) {
@@ -126,7 +134,7 @@ class SpineDroopTest {
                 PaperWarp(crop)
             }
         }
-        assertTrue("检测器只找到 $found 张", found >= samples.size - 2)
+        assertTrue(report.toString(), ok && found >= samples.size - 2)
     }
 
     /** 已有样张（直边、整页对称弯曲、手指、双页）一律不用书脊下沉模型，结果与以前相同。 */
