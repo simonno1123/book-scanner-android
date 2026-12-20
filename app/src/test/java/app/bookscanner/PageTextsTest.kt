@@ -65,6 +65,28 @@ class PageTextsTest {
         assertFalse(texts.isEdited(p2))
     }
 
+    @Test fun carryMovesTextToReplacementPageAndKeepsOriginal() {
+        val texts = PageTexts(File(tmp.root, "text"))
+        val old = File(tmp.root, "p_00001.jpg")
+        val new = File(tmp.root, "p_00002.jpg")
+        val none = File(tmp.root, "p_00003.jpg")
+        texts.saveRecognition(old, listOf(line("甲", 10), line("乙", 40)))
+        texts.carry(old, new) { lines -> lines.map { it.copy(top = it.top + 1, bottom = it.bottom + 1) } }
+        assertEquals(listOf(11, 41), texts.lines(new)!!.map { it.top })
+        assertEquals(texts.text(old), texts.text(new))
+        assertFalse(texts.isEdited(new))
+        assertEquals(listOf(10, 40), texts.lines(old)!!.map { it.top })
+
+        texts.saveEdited(old, "改过")
+        texts.carry(old, new) { it }
+        assertEquals("改过", texts.text(new))
+        assertTrue(texts.isEdited(new))
+
+        // 原页没有文字：新页也没有
+        texts.carry(none, File(tmp.root, "p_00004.jpg")) { it }
+        assertNull(texts.text(File(tmp.root, "p_00004.jpg")))
+    }
+
     @Test fun docxIsAZipWithEscapedParagraphsAndPageBreaks() {
         val out = ByteArrayOutputStream()
         DocxWriter.write(listOf("甲 & <乙>\n第二段", null, "第三页"), out, "书名")

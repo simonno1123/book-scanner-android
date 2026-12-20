@@ -301,6 +301,32 @@ class PageStore(private val dir: File) {
         return file
     }
 
+    /**
+     * 保存文字行拉直（V-13）的结果：在同一锁内复核该页仍在页序中、不在处理中且 stillValid，再原位替换。
+     * 原页改为备份，可用 [undoReplaceGroup] 撤销。新页沿用原页的拍摄组、校正记录与复核状态；
+     * 已识别的文字随页带过来（行位置按 mapLines 换算，编辑过的文字原样保留）。过期时返回 null。
+     */
+    @Synchronized
+    fun applyStraighten(
+        page: File,
+        bmp: Bitmap,
+        stillValid: () -> Boolean,
+        mapLines: (List<app.bookscanner.backend.OcrLine>) -> List<app.bookscanner.backend.OcrLine>,
+        quality: Int = 90
+    ): File? {
+        if (page.name !in order() || isPending(page) || !page.exists() || !stillValid()) return null
+        purgeBackups()
+        val file = writeImage(bmp, quality)
+        texts.carry(page, file, mapLines)
+        writeOrder(PageOrder.replaceGroup(order(), listOf(page.name), listOf(file.name)))
+        page.renameTo(File(dir, BAK + page.name))
+        thumbFor(page).renameTo(File(dir, BAK + thumbFor(page).name))
+        groups()[page.name]?.let { e -> writeGroups(LinkedHashMap(groups()).apply { put(file.name, e) }) }
+        corrections()[page.name]?.let { c -> writeCorrections(LinkedHashMap(corrections()).apply { put(file.name, c) }) }
+        marks()[page.name]?.let { m -> writeMarks(PageMarks.set(marks(), file.name, m)) }
+        return file
+    }
+
     // ------------------------------------------------------------ 拍后换风格（C-10）
 
     /** 规划一次换风格：wanted 为选中的页（单页或整本书），见 [Restyle.plan]。 */
