@@ -141,6 +141,55 @@ def main():
     with open(os.path.join(OUT, "truth.txt"), "w") as f:
         f.write("\n".join(truth) + "\n")
 
+    # V-03 展平：整页弯曲的书页（上下边与文字行一起呈抛物线弯曲，弯曲量在上下边之间线性过渡）。
+    # 放在最后生成，不影响上面样张的随机序列。
+    # curves.txt 每行：名称 tlx tly trx try brx bry blx bly 上边弯曲 下边弯曲
+    # （归一化；弯曲为边中点相对两角连线的竖向位移，向下为正）
+    curves = []
+
+    def curve(name, desk_kind, quad, top, bottom, shade=0.0):
+        img = desk(desk_kind, rng)
+        tex = sheet(300, 420, rng)
+        th, tw = tex.shape[:2]
+        pad = int(0.1 * th)
+        hc = th + 2 * pad
+        ys, xs = np.mgrid[0:hc, 0:tw].astype(np.float32)
+        u = xs / (tw - 1)
+        s0 = top * th * 4 * u * (1 - u)
+        s1 = bottom * th * 4 * u * (1 - u)
+        src_y = (ys - pad - s0) / (1 + (s1 - s0) / (th - 1))
+        bent = cv2.remap(tex, xs, src_y, cv2.INTER_LINEAR, borderValue=(0, 0, 0))
+        mask_src = cv2.remap(np.ones((th, tw), np.float32), xs, src_y, cv2.INTER_LINEAR, borderValue=0)
+        src = np.float32([[0, pad], [tw - 1, pad], [tw - 1, pad + th - 1], [0, pad + th - 1]])
+        M = cv2.getPerspectiveTransform(src, np.float32(quad))
+        warped = cv2.warpPerspective(bent, M, (W, H), flags=cv2.INTER_LINEAR, borderValue=(0, 0, 0))
+        mask = np.clip(cv2.warpPerspective(mask_src, M, (W, H), flags=cv2.INTER_LINEAR, borderValue=0), 0, 1)[..., None]
+        img[:] = img * (1 - mask) + warped * mask
+        if shade:
+            shadow(img, shade)
+        img = np.clip(img, 0, 255).astype(np.uint8)
+        cv2.imwrite(os.path.join(OUT, name + ".jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 80])
+
+        def proj(x, y):
+            v = M @ np.array([x, y, 1.0])
+            return v[0] / v[2], v[1] / v[2]
+
+        bows = []
+        for ty, b, (a, c) in ((pad, top, (quad[0], quad[1])), (pad + th - 1, bottom, (quad[3], quad[2]))):
+            mx, my = proj((tw - 1) / 2, ty + b * th)
+            cy = a[1] + (mx - a[0]) / (c[0] - a[0]) * (c[1] - a[1])
+            bows.append((my - cy) / (H - 1))
+        curves.append(name + " " + " ".join(f"{v:.4f}" for p in norm(quad) for v in p) +
+                      f" {bows[0]:.4f} {bows[1]:.4f}")
+
+    curve("curved_page_dark", "dark", single, 0.03, 0.03)
+    curve("curved_page_light", "light", single, 0.035, 0.025)
+    curve("curved_up_dark", "dark", single, -0.025, -0.025)
+    curve("curved_tilted_dark", "dark", tilted, 0.025, 0.02)
+    curve("curved_shadow_gray", "gray", single, 0.03, 0.03, shade=0.2)
+    with open(os.path.join(OUT, "curves.txt"), "w") as f:
+        f.write("\n".join(curves) + "\n")
+
 
 if __name__ == "__main__":
     main()
