@@ -1,0 +1,17 @@
+thumb_left finger
+thumb_right finger
+two_thumbs finger
+finger_bottom finger
+dark_skin_left finger
+deep_over_text finger
+small_tip_left finger
+two_fingers_left finger
+shadow_thumb_right finger
+yellow_paper_thumb finger
+plain none
+yellow_paper none
+skin_figure_inside none
+warm_edge_band none
+red_stamp none
+warm_photo_bleed none
+warm_full_photo none
