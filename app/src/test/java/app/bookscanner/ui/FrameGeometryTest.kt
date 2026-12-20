@@ -54,4 +54,18 @@ class FrameGeometryTest {
         assertNull(FrameGeometry.frameOf(FrameGeometry.FULL, 0.2, 0.0))
         assertNull(FrameGeometry.frameOf(FrameGeometry.FULL.take(3), 0.0, 0.0))
     }
+
+    /** V-03b：边界上下缘的位置含书脊下沉，带下沉的边界可以确认。 */
+    @Test fun edgePointIncludesDroop() {
+        val a = PaperPoint(0.1, 0.2)
+        val b = PaperPoint(0.9, 0.2)
+        val mid = FrameGeometry.edgePoint(a, b, 0.02, 0.6, 0.04, 0.5)
+        assertEquals(0.5, mid.x, 1e-9)
+        assertEquals(0.22, mid.y, 1e-9) // 中点只受抛物线弯曲影响
+        assertEquals(0.24, FrameGeometry.edgePoint(a, b, 0.02, 0.6, 0.04, 1.0).y, 1e-9)
+        assertEquals(0.2, FrameGeometry.edgePoint(a, b, 0.0, -0.6, 0.04, 1.0).y, 1e-9)
+        val corners = listOf(PaperPoint(0.1, 0.1), PaperPoint(0.9, 0.1), PaperPoint(0.9, 0.9), PaperPoint(0.1, 0.9))
+        assertNotNull(FrameGeometry.frameOf(corners, 0.0, 0.0, 0.6, 0.03, -0.02))
+        assertNull(FrameGeometry.frameOf(corners, 0.0, 0.0, 0.0, 0.03, 0.0))
+    }
 }

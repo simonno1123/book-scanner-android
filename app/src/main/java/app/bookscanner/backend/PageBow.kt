@@ -15,7 +15,14 @@ import kotlin.math.roundToInt
  * - 某条边弯曲小于 [MIN_BOW] 时，这条边保持原样（不弯、不动角点）；
  * - 两条边都不弯时原样返回（与没有本功能时完全相同）。
  *
- * 模型只覆盖「上下边对称弯曲」：靠近书脊一端单侧下沉的页面一般拟合不上，会保持原样（不展平、不变差）。
+ * V-03b：书脊一侧单边下沉。下沉较缓时上面的模型已能拟合；下沉集中在靠书脊一段时拟合不上（丢点或整体放弃），
+ * 这时再试「直线 + 抛物线 + 书脊一端三次下沉」（[PaperFrame.droopShape]，起点 [DROOP_STARTS]，左右两侧），
+ * 上下边用同一侧、同一起点。只有同时满足以下条件才采用，否则保持原来的结果：
+ * - 原模型没有展平（没拟合上，或拟合上但不弯），或丢了点而新模型多拟合上至少 [MIN_EXTRA_POINTS] 个点；
+ * - 上下两条边在书脊一端都下沉至少 [MIN_DROOP]（只一条边有，多半是桌上杂物或手指），且不超过 [MAX_DROOP]；
+ * - 上下边不是一起向外张开（上边向上、下边向下：更像两角外的杂物）；
+ * - 两端修正、弯曲在原有限制内，网格有效。
+ * 原模型已能完整拟合并展平的页面，结果与以前完全相同。
  * 只用合成图测试过，待实拍验收。
  */
 object PageBow {
@@ -29,6 +36,13 @@ object PageBow {
     const val MIN_INLIERS = 0.85
     const val SAMPLES = 31
     private const val MIN_CONTRAST = 40
+    /** V-03b：书脊下沉在书脊一端至少这么多（占画面高度），上下两边都要达到。 */
+    const val MIN_DROOP = 0.008
+    const val MAX_DROOP = 0.08
+    /** V-03b：原模型丢了点时，新模型至少要多拟合上这么多点（上下边合计）。 */
+    const val MIN_EXTRA_POINTS = 2
+    /** V-03b：下沉起点（从页面中间往书脊方向）。 */
+    val DROOP_STARTS = doubleArrayOf(0.5, 0.6, 0.7, 0.8)
 
     /** [argb] 与 [frame] 为同一张正向图（[frame] 为归一化坐标）。没把握时原样返回 [frame]。 */
     fun refine(argb: IntArray, width: Int, height: Int, frame: PaperFrame): PaperFrame {
@@ -74,15 +88,50 @@ object PageBow {
         if (paper - desk < MIN_CONTRAST) return frame
         val threshold = (paper + desk) / 2
 
-        val top = edge(frame.tl, frame.tr, true, threshold, height, ::luma, w1, h1) ?: return frame
-        val bottom = edge(frame.bl, frame.br, false, threshold, height, ::luma, w1, h1) ?: return frame
-        for (fit in listOf(top, bottom)) {
-            if (abs(fit.bow) > MAX_BOW || abs(fit.start) > MAX_SHIFT || abs(fit.end) > MAX_SHIFT) return frame
-        }
-        val bendTop = abs(top.bow) >= MIN_BOW
-        val bendBottom = abs(bottom.bow) >= MIN_BOW
-        if (!bendTop && !bendBottom) return frame
+        val topPts = edge(frame.tl, frame.tr, true, threshold, height, ::luma, w1, h1)
+        val bottomPts = edge(frame.bl, frame.br, false, threshold, height, ::luma, w1, h1)
+        val top = fit(topPts, 0.0, h1)
+        val bottom = fit(bottomPts, 0.0, h1)
+        val old = if (top != null && bottom != null && listOf(top, bottom).all { it.withinLimits() }) {
+            bend(frame, top, bottom, 0.0)
+        } else null
+        val oldBends = old != null && old !== frame
+        val oldComplete = top != null && bottom != null && top.kept == topPts.size && bottom.kept == bottomPts.size
+        if (oldBends && oldComplete) return old!!
+        val fallback = old ?: frame
 
+        // V-03b：书脊一侧单边下沉
+        var best: Triple<Double, Fit, Fit>? = null
+        var bestKept = -1
+        var bestRes = Double.MAX_VALUE
+        for (side in intArrayOf(1, -1)) for (s in DROOP_STARTS) {
+            val start = side * s
+            val t = fit(topPts, start, h1) ?: continue
+            val b = fit(bottomPts, start, h1) ?: continue
+            val kept = t.kept + b.kept
+            val res = t.worst + b.worst
+            if (kept > bestKept || (kept == bestKept && res < bestRes)) {
+                best = Triple(start, t, b)
+                bestKept = kept
+                bestRes = res
+            }
+        }
+        val (start, t, b) = best ?: return fallback
+        if (oldBends && bestKept < top!!.kept + bottom!!.kept + MIN_EXTRA_POINTS) return fallback
+        if (abs(t.droop) < MIN_DROOP || abs(b.droop) < MIN_DROOP) return fallback
+        if (abs(t.droop) > MAX_DROOP || abs(b.droop) > MAX_DROOP) return fallback
+        if (t.droop < 0 && b.droop > 0) return fallback // 上下一起向外张开
+        if (!t.withinLimits() || !b.withinLimits()) return fallback
+        val out = bend(frame, t, b, start)
+        return if (out === frame) fallback else out
+    }
+
+    /** 按拟合结果弯曲 [frame]；没有需要弯的边或网格无效时返回 [frame] 本身。 */
+    private fun bend(frame: PaperFrame, top: Fit, bottom: Fit, droopStart: Double): PaperFrame {
+        val droop = droopStart != 0.0
+        val bendTop = droop || abs(top.bow) >= MIN_BOW
+        val bendBottom = droop || abs(bottom.bow) >= MIN_BOW
+        if (!bendTop && !bendBottom) return frame
         fun shift(p: PaperPoint, dy: Double) = PaperPoint(p.x, p.y + dy)
         return try {
             val out = PaperFrame(
@@ -91,7 +140,10 @@ object PageBow {
                 if (bendBottom) shift(frame.br, bottom.end) else frame.br,
                 if (bendBottom) shift(frame.bl, bottom.start) else frame.bl,
                 if (bendTop) top.bow else 0.0,
-                if (bendBottom) bottom.bow else 0.0
+                if (bendBottom) bottom.bow else 0.0,
+                droopStart,
+                if (droop) top.droop else 0.0,
+                if (droop) bottom.droop else 0.0
             )
             PaperWarp(out) // 网格须有效（不折叠、不出画面）
             out
@@ -100,17 +152,25 @@ object PageBow {
         }
     }
 
-    /** 一条边的拟合结果（均为占画面高度的比例）：两端竖向修正与中点弯曲。 */
-    internal class Fit(val start: Double, val end: Double, val bow: Double)
+    /**
+     * 一条边的拟合结果（均为占画面高度的比例）：两端竖向修正、中点弯曲、书脊一端下沉；
+     * [kept] 为落在曲线上的取样点数，[worst] 为其中最大偏差（像素）。
+     */
+    internal class Fit(val start: Double, val end: Double, val bow: Double, val droop: Double, val kept: Int, val worst: Double) {
+        fun withinLimits() = abs(bow) <= MAX_BOW && abs(start) <= MAX_SHIFT && abs(end) <= MAX_SHIFT
+    }
+
+    /** 一条边上找到的纸边：u 为沿边位置，d 为相对两角连线的竖向偏移（像素）。 */
+    internal class Points(val us: DoubleArray, val ds: DoubleArray, val size: Int)
 
     /**
      * 沿 [a]→[b] 取样，从纸外往纸内找第一个连续 3 像素达到 [threshold] 的位置。
-     * [fromAbove]：上边从上往下找；下边从下往上找。拟合不上返回 null。
+     * [fromAbove]：上边从上往下找；下边从下往上找。
      */
     private fun edge(
         a: PaperPoint, b: PaperPoint, fromAbove: Boolean, threshold: Int, height: Int,
         luma: (Int, Int) -> Int, w1: Double, h1: Double
-    ): Fit? {
+    ): Points {
         val reach = ((MAX_BOW + MAX_SHIFT) * h1).roundToInt() + 2
         val us = DoubleArray(SAMPLES)
         val ds = DoubleArray(SAMPLES)
@@ -141,51 +201,70 @@ object PageBow {
             ds[n] = found - cy
             n++
         }
+        return Points(us, ds, n)
+    }
+
+    /** 模型的基函数：1、u、抛物线 4u(1-u)，[droopStart] 不为 0 时再加书脊下沉。 */
+    private fun basis(u: Double, droopStart: Double): DoubleArray =
+        if (droopStart == 0.0) doubleArrayOf(1.0, u, 4 * u * (1 - u))
+        else doubleArrayOf(1.0, u, 4 * u * (1 - u), PaperFrame.droopShape(u, droopStart))
+
+    /** 逐个去掉最离群的点再拟合，直到全部点都在容差内；剩下的点不足时返回 null。 */
+    private fun fit(p: Points, droopStart: Double, h1: Double): Fit? {
+        val n = p.size
         val need = (MIN_INLIERS * SAMPLES).toInt() + 1
         if (n < need) return null
         val keep = BooleanArray(n) { true }
         var kept = n
         val tol = max(1.5, h1 / 250)
         while (true) {
-            val c = solve(us, ds, keep, n) ?: return null
+            val c = solve(p, keep, droopStart) ?: return null
             var worst = -1
             var worstRes = tol
+            var maxRes = 0.0
             for (i in 0 until n) {
                 if (!keep[i]) continue
-                val q = 4 * us[i] * (1 - us[i])
-                val res = abs(ds[i] - (c[0] + c[1] * us[i] + c[2] * q))
+                val f = basis(p.us[i], droopStart)
+                var model = 0.0
+                for (k in f.indices) model += c[k] * f[k]
+                val res = abs(p.ds[i] - model)
+                if (res > maxRes) maxRes = res
                 if (res > worstRes) { worstRes = res; worst = i }
             }
-            if (worst < 0) return Fit(c[0] / h1, (c[0] + c[1]) / h1, c[2] / h1)
+            if (worst < 0) {
+                val droop = if (c.size > 3) c[3] / h1 else 0.0
+                return Fit(c[0] / h1, (c[0] + c[1]) / h1, c[2] / h1, droop, kept, maxRes)
+            }
             keep[worst] = false
             kept--
             if (kept < need) return null
         }
     }
 
-    /** 最小二乘拟合 d = c0 + c1*u + c2*4u(1-u)。 */
-    private fun solve(us: DoubleArray, ds: DoubleArray, keep: BooleanArray, n: Int): DoubleArray? {
-        val m = Array(3) { DoubleArray(4) }
-        for (i in 0 until n) {
+    /** 最小二乘拟合 d = Σ c_k f_k(u)（见 [basis]）。 */
+    private fun solve(p: Points, keep: BooleanArray, droopStart: Double): DoubleArray? {
+        val k = if (droopStart == 0.0) 3 else 4
+        val m = Array(k) { DoubleArray(k + 1) }
+        for (i in 0 until p.size) {
             if (!keep[i]) continue
-            val f = doubleArrayOf(1.0, us[i], 4 * us[i] * (1 - us[i]))
-            for (r in 0 until 3) {
-                for (c in 0 until 3) m[r][c] += f[r] * f[c]
-                m[r][3] += f[r] * ds[i]
+            val f = basis(p.us[i], droopStart)
+            for (r in 0 until k) {
+                for (c in 0 until k) m[r][c] += f[r] * f[c]
+                m[r][k] += f[r] * p.ds[i]
             }
         }
         // 高斯消元（列主元）
-        for (col in 0 until 3) {
+        for (col in 0 until k) {
             var pivot = col
-            for (r in col + 1 until 3) if (abs(m[r][col]) > abs(m[pivot][col])) pivot = r
+            for (r in col + 1 until k) if (abs(m[r][col]) > abs(m[pivot][col])) pivot = r
             if (abs(m[pivot][col]) < 1e-9) return null
             val tmp = m[col]; m[col] = m[pivot]; m[pivot] = tmp
-            for (r in 0 until 3) {
+            for (r in 0 until k) {
                 if (r == col) continue
-                val k = m[r][col] / m[col][col]
-                for (c in col..3) m[r][c] -= k * m[col][c]
+                val q = m[r][col] / m[col][col]
+                for (c in col..k) m[r][c] -= q * m[col][c]
             }
         }
-        return DoubleArray(3) { m[it][3] / m[it][it] }
+        return DoubleArray(k) { m[it][k] / m[it][it] }
     }
 }

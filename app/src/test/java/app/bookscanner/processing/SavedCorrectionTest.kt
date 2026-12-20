@@ -28,6 +28,28 @@ class SavedCorrectionTest {
         assertNull(SavedFrameFields.decode(fields.toMutableList().apply { this[8] = "-0.12" }))
     }
 
+    /** V-03b：带书脊下沉的边界存十三列并能读回；没有下沉的仍为十列（旧版本可读）。 */
+    @Test fun droopRoundTripAndLegacyRecords() {
+        val drooped = frame.copy(droopStart = -0.7, topDroop = 0.03, bottomDroop = -0.025)
+        val fields = SavedFrameFields.encode(drooped)
+        assertEquals(13, fields.size)
+        assertEquals(drooped, SavedFrameFields.decode(fields))
+        assertEquals(10, SavedFrameFields.encode(frame).size)
+        // 前十列（旧版本读到的部分）仍是有效边界，只是没有下沉
+        assertEquals(frame, SavedFrameFields.decode(fields.take(10)))
+        assertNull(SavedFrameFields.decode(fields.dropLast(1)))
+        assertNull(SavedFrameFields.decode(fields.toMutableList().apply { this[10] = "0.1" })) // 起点超出范围
+        assertNull(SavedFrameFields.decode(fields.toMutableList().apply { this[10] = "0.0" })) // 有下沉却没有起点
+
+        val records = mapOf(
+            "p_00001.jpg" to app.bookscanner.PageCorrections.Record("a", 2, drooped),
+            "p_00002.jpg" to app.bookscanner.PageCorrections.Record("b", 3, frame),
+            "p_00003.jpg" to app.bookscanner.PageCorrections.Record("c", 1)
+        )
+        val text = app.bookscanner.PageCorrections.serialize(records)
+        assertEquals(records, app.bookscanner.PageCorrections.parse(text))
+    }
+
     @Test fun useSourceRevisionNotLatestAndRecheckBeforeSave() {
         val store = PageStore(temp.root)
         val page = temp.newFile("p_00001.jpg")

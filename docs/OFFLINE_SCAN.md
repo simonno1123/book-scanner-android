@@ -149,7 +149,7 @@
 
 **BE-06 接口与 C-10 接线（PR #24）**
 
-- 后端接口已提供。C-10 负责在用户确认校正时把实际传给 render 的 PaperFrame 一并写入校正记录。建议 PageCorrections.Record 增加 `frame: PaperFrame? = null`。在 corrections.txt 原三列后追加十列，顺序为 tl.x、tl.y、tr.x、tr.y、br.x、br.y、bl.x、bl.y、topBow、bottomBow。相对未裁的原逻辑页归一化，使用 `SavedFrameFields.encode(frame)` 的十个字符串，按 TAB 分隔，读取用 `SavedFrameFields.decode(fields.drop(3))`。保留旧三列记录的已校正标识，缺失或无效边界仅跳过换风格，禁止猜框。
+- 后端接口已提供。C-10 负责在用户确认校正时把实际传给 render 的 PaperFrame 一并写入校正记录。建议 PageCorrections.Record 增加 `frame: PaperFrame? = null`。在 corrections.txt 原三列后追加十列，顺序为 tl.x、tl.y、tr.x、tr.y、br.x、br.y、bl.x、bl.y、topBow、bottomBow（V-03b 起，边界带书脊一侧下沉时再追加 droopStart、topDroop、bottomDroop 三列，共十三列；旧版本只读前十列，得到不含下沉的有效边界）。相对未裁的原逻辑页归一化，使用 `SavedFrameFields.encode(frame)` 的十个字符串，按 TAB 分隔，读取用 `SavedFrameFields.decode(fields.drop(3))`。保留旧三列记录的已校正标识，缺失或无效边界仅跳过换风格，禁止猜框。
 - C-10 用当前页组记录 expected（含 slot）绑定 `val saved = OriginalCorrection.openSaved(store, page, expected) { it.frame }`。回调只读取传入记录，不能从别页取框。后台调用 `saved?.render(mode, budgetBytes)`，预算沿用 PageCorrections.budget。该方法直接从 fromRevision 对应原图按原始 splitAt、rightFirst 和 slot 取区，应用已确认边界和所选颜色模式，原图模式也保留几何校正。不会再次自动裁边。返回 null 时保留现有页，不做成品回退。
 - 输出为全分辨率，调用方按 C-08 使用 saved.maxEdge 缩小，负责回收。提交前在同一存储锁内核对 `saved.isCurrent()` 和换风格任务版本，过期丢弃。换风格任务与普通拍摄排队区分，store.isPending 为真时后端拒绝渲染。换风格成功后保留校正记录的原始 fromRevision、frame、captureId 和 slot，新成品版本独立递增，不能把 fromRevision 改成上一张成品的版本。旧页备份和撤销也要保留原记录。
 - JVM 合成测试覆盖可裁、浅色桌面及遮挡回退、反向遍历四种模式重复运行后的边界与输出像素、十列往返、旧记录缺字段、越界弯曲、错页、版本过期和原图丢失。未验证 Android 解码、压缩、缩放、批量撤销及实机图像质量。待 C-10 联调和真机对照，未调整扫描参数。

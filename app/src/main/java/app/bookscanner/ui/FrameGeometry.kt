@@ -51,14 +51,27 @@ class FrameGeometry(viewW: Float, viewH: Float, imageW: Int, imageH: Int, inset:
         fun mid(a: PaperPoint, b: PaperPoint, bow: Double): PaperPoint =
             PaperPoint((a.x + b.x) / 2, ((a.y + b.y) / 2 + bow).coerceIn(0.0, 1.0))
 
-        /** 四角（左上起顺时针）与上下弯曲量组成边界；交叉、过窄或越界时返回 null，不能确认。 */
-        fun frameOf(corners: List<PaperPoint>, topBow: Double, bottomBow: Double): PaperFrame? {
+        /**
+         * 四角（左上起顺时针）与上下弯曲量组成边界；交叉、过窄或越界时返回 null，不能确认。
+         * V-03b：可带书脊一侧下沉（见 [PaperFrame.droopStart]）。
+         */
+        fun frameOf(
+            corners: List<PaperPoint>, topBow: Double, bottomBow: Double,
+            droopStart: Double = 0.0, topDroop: Double = 0.0, bottomDroop: Double = 0.0
+        ): PaperFrame? {
             if (corners.size != 4) return null
             return try {
-                PaperFrame(corners[0], corners[1], corners[2], corners[3], topBow, bottomBow)
+                PaperFrame(corners[0], corners[1], corners[2], corners[3], topBow, bottomBow, droopStart, topDroop, bottomDroop)
             } catch (_: IllegalArgumentException) {
                 null
             }
         }
+
+        /** 上缘或下缘在 u（0 为左端、1 为右端）处的位置：两角连线 + 抛物线弯曲 + 书脊下沉，用于画出边界。 */
+        fun edgePoint(a: PaperPoint, b: PaperPoint, bow: Double, droopStart: Double, droop: Double, u: Double): PaperPoint =
+            PaperPoint(
+                a.x + (b.x - a.x) * u,
+                a.y + (b.y - a.y) * u + 4 * u * (1 - u) * bow + PaperFrame.droopShape(u, droopStart) * droop
+            )
     }
 }

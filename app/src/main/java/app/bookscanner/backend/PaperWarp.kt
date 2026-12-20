@@ -10,12 +10,25 @@ data class PaperPoint(val x: Double, val y: Double)
 data class PaperFrame(
     val tl: PaperPoint, val tr: PaperPoint, val br: PaperPoint, val bl: PaperPoint,
     /** Vertical displacement at the midpoint of the upper and lower edges. */
-    val topBow: Double = 0.0, val bottomBow: Double = 0.0
+    val topBow: Double = 0.0, val bottomBow: Double = 0.0,
+    /**
+     * V-03b：书脊一侧单边下沉。0 表示没有；正值 s 表示书脊在右，从 u = s 起向右下沉；
+     * 负值 -s 表示书脊在左，从 u = 1 - s 起向左下沉（s 在 [MIN_DROOP_START, MAX_DROOP_START]）。
+     * 下沉形状为 [droopShape]，到书脊一端为 1。
+     */
+    val droopStart: Double = 0.0,
+    /** 上、下边在书脊一端的额外竖向位移（占画面高度，向下为正），中间各行线性过渡。 */
+    val topDroop: Double = 0.0, val bottomDroop: Double = 0.0
 ) {
     init {
         val p = listOf(tl, tr, br, bl)
         require(p.all { it.x in 0.0..1.0 && it.y in 0.0..1.0 })
         require(abs(topBow) <= 0.12 && abs(bottomBow) <= 0.12)
+        require(abs(topDroop) <= 0.12 && abs(bottomDroop) <= 0.12)
+        require(
+            if (droopStart == 0.0) topDroop == 0.0 && bottomDroop == 0.0
+            else abs(droopStart) in MIN_DROOP_START..MAX_DROOP_START
+        )
         // Reject folds, near-degenerate quads and implausible orientations.
         for (i in p.indices) {
             val a = p[i]
@@ -24,6 +37,24 @@ data class PaperFrame(
             require((b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) > 0.08)
         }
         require(tr.x > tl.x && br.x > bl.x && bl.y > tl.y && br.y > tr.y)
+    }
+
+    /** 是否有任何弯曲（抛物线或书脊下沉）。 */
+    val curved: Boolean get() = topBow != 0.0 || bottomBow != 0.0 || droopStart != 0.0
+
+    companion object {
+        const val MIN_DROOP_START = 0.3
+        const val MAX_DROOP_START = 0.95
+
+        /** 书脊下沉形状：起点以外为 0，向书脊一端按三次方增长到 1（一阶导数连续）。 */
+        fun droopShape(u: Double, start: Double): Double {
+            if (start == 0.0) return 0.0
+            val s = abs(start)
+            val t = if (start > 0) (u - s) / (1 - s) else ((1 - u) - s) / (1 - s)
+            if (t <= 0) return 0.0
+            val c = if (t > 1) 1.0 else t
+            return c * c * c
+        }
     }
 }
 
@@ -45,7 +76,8 @@ class PaperWarp(private val frame: PaperFrame) {
         val x = (a.x + (b.x * (1 + g) - a.x) * u + (d.x * (1 + h) - a.x) * v) / w
         val y = (a.y + (b.y * (1 + g) - a.y) * u + (d.y * (1 + h) - a.y) * v) / w
         val bow = (1 - v) * frame.topBow + v * frame.bottomBow
-        return PaperPoint(x, y + 4 * u * (1 - u) * bow)
+        val droop = (1 - v) * frame.topDroop + v * frame.bottomDroop
+        return PaperPoint(x, y + 4 * u * (1 - u) * bow + PaperFrame.droopShape(u, frame.droopStart) * droop)
     }
 
     // Interpolate a 32 x 32 grid. Check both triangles of every cell before rendering.
