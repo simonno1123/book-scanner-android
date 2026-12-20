@@ -55,6 +55,8 @@ android {
 // 该方法改为解释执行。Android 设备用 ART，不受影响。
 tasks.withType<Test>().configureEach {
     jvmArgs("-XX:CompileCommand=quiet", "-XX:CompileCommand=exclude,app.bookscanner.backend.PaperWarp::<init>")
+    // 失败时在 CI 日志里显示断言信息（本地没有编译环境，只能从日志排查）
+    testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
 
 dependencies {

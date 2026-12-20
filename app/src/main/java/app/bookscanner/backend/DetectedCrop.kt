@@ -11,7 +11,7 @@ package app.bookscanner.backend
  *   离分割线超过 [SEAM_SLACK] 时（深色书沟或斜切）不用，否则把这一侧直接放到分割线上；
  * - 其余各边向外留 [PAD] 的余量，宁可多留桌面，不裁到页边文字。
  *
- * - V-03：检测框带有上下边弯曲（[PageBow]）时一并保留，裁边同时展平。
+ * - V-03：检测框带有上下边弯曲（[PageBow]）时一并保留，裁边同时展平；V-03b 的书脊一侧下沉同样保留。
  *
  * 采用的裁边一律标「待复核」，可在复核列表中用原图重新校正。只用合成图测试过，待实拍验收。
  */
@@ -43,8 +43,8 @@ object DetectedCrop {
         val br = pad(f.br, 1, 1)
         val bl = pad(f.bl, -1, 1)
         // V-03：保留检测到的上下边弯曲（展平）；弯曲后网格无效时退回直边，与没有展平时相同
-        val bent = if (f.topBow == 0.0 && f.bottomBow == 0.0) null else try {
-            PaperFrame(tl, tr, br, bl, f.topBow, f.bottomBow).also { PaperWarp(it) }
+        val bent = if (!f.curved) null else try {
+            f.copy(tl = tl, tr = tr, br = br, bl = bl).also { PaperWarp(it) }
         } catch (_: IllegalArgumentException) {
             null
         }

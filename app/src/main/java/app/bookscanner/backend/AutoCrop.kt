@@ -58,8 +58,8 @@ internal object AutoCrop {
             return PaperPoint(u, p.y + v * dy)
         }
         return try {
-            val padded = PaperFrame(move(f.tl, -1, -1), move(f.tr, 1, -1),
-                move(f.br, 1, 1), move(f.bl, -1, 1), f.topBow, f.bottomBow)
+            val padded = f.copy(tl = move(f.tl, -1, -1), tr = move(f.tr, 1, -1),
+                br = move(f.br, 1, 1), bl = move(f.bl, -1, 1))
             padded.takeIf { containsPaper(PaperWarp(it), y, w, h) }
         } catch (_: IllegalArgumentException) {
             null

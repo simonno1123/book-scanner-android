@@ -17,7 +17,7 @@ import kotlin.math.roundToInt
  *   如需重新校正请先撤销。
  *
  * corrections.txt 一行一页：`文件名<TAB>captureId<TAB>校正前版本`，C-10 起再追加已确认边界的十列
- * （tl.x tl.y tr.x tr.y br.x br.y bl.x bl.y topBow bottomBow，见 SavedFrameFields），供拍后换风格（BE-06）
+ * （tl.x tl.y tr.x tr.y br.x br.y bl.x bl.y topBow bottomBow，见 SavedFrameFields；有书脊下沉时再加三列），供拍后换风格（BE-06）
  * 按同一边界从原图重新渲染。旧记录没有这十列：仍算已校正，但不能换风格，绝不猜框。
  */
 object PageCorrections {
@@ -35,7 +35,13 @@ object PageCorrections {
             val p = line.split('\t').map { it.trim() }
             if (p.size < 3 || p[0].isEmpty() || p[1].isEmpty()) continue
             val rev = p[2].toLongOrNull()?.takeIf { it >= 0 } ?: continue
-            val frame = if (p.size >= 13) SavedFrameFields.decode(p.subList(3, 13)) else null
+            // 十列边界，V-03b 起有书脊下沉时为十三列；更早的版本只读前十列（忽略下沉）
+            val tail = when {
+                p.size >= 3 + SavedFrameFields.WITH_DROOP -> p.subList(3, 3 + SavedFrameFields.WITH_DROOP)
+                p.size >= 3 + SavedFrameFields.BASIC -> p.subList(3, 3 + SavedFrameFields.BASIC)
+                else -> null
+            }
+            val frame = tail?.let { SavedFrameFields.decode(it) }
             out[p[0]] = Record(p[1], rev, frame)
         }
         return out

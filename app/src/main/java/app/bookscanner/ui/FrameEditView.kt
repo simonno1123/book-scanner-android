@@ -17,6 +17,7 @@ import kotlin.math.hypot
 /**
  * 复核页的边界预览与调整（C-08）。显示该页成品，叠加四角与上下缘中点共 6 个手柄：
  * 拖四角调整透视，拖上下缘中点调整弯曲。坐标换算见 [FrameGeometry]。
+ * V-03b：建议框带书脊一侧下沉时照样画出并保留；拖动某条边的中点后，这条边改用简单弯曲（去掉下沉）。
  * 边界无效（交叉、过窄、弯曲过大）时以红色显示，[frame] 为 null，调用方应禁止确认。
  */
 class FrameEditView @JvmOverloads constructor(
@@ -31,6 +32,9 @@ class FrameEditView @JvmOverloads constructor(
     private var corners = FrameGeometry.FULL.toMutableList()
     private var topBow = 0.0
     private var bottomBow = 0.0
+    private var droopStart = 0.0
+    private var topDroop = 0.0
+    private var bottomDroop = 0.0
     /** 正在拖动的手柄：0..3 四角，4 上缘中点，5 下缘中点，-1 无。 */
     private var active = -1
 
@@ -63,17 +67,23 @@ class FrameEditView @JvmOverloads constructor(
             corners = mutableListOf(suggestion.tl, suggestion.tr, suggestion.br, suggestion.bl)
             topBow = suggestion.topBow
             bottomBow = suggestion.bottomBow
+            droopStart = suggestion.droopStart
+            topDroop = suggestion.topDroop
+            bottomDroop = suggestion.bottomDroop
         } else {
             corners = FrameGeometry.FULL.toMutableList()
             topBow = 0.0
             bottomBow = 0.0
+            droopStart = 0.0
+            topDroop = 0.0
+            bottomDroop = 0.0
         }
         notifyChanged()
         invalidate()
     }
 
     /** 当前边界；无效时为 null。 */
-    val frame: PaperFrame? get() = FrameGeometry.frameOf(corners, topBow, bottomBow)
+    val frame: PaperFrame? get() = FrameGeometry.frameOf(corners, topBow, bottomBow, droopStart, topDroop, bottomDroop)
 
     private fun geometry(): FrameGeometry? {
         val bmp = image ?: return null
@@ -82,9 +92,12 @@ class FrameEditView @JvmOverloads constructor(
     }
 
     private fun handles(): List<PaperPoint> = corners + listOf(
-        FrameGeometry.mid(corners[0], corners[1], topBow),
-        FrameGeometry.mid(corners[3], corners[2], bottomBow)
+        topEdge(0.5).let { PaperPoint(it.x, it.y.coerceIn(0.0, 1.0)) },
+        bottomEdge(0.5).let { PaperPoint(it.x, it.y.coerceIn(0.0, 1.0)) }
     )
+
+    private fun topEdge(u: Double) = FrameGeometry.edgePoint(corners[0], corners[1], topBow, droopStart, topDroop, u)
+    private fun bottomEdge(u: Double) = FrameGeometry.edgePoint(corners[3], corners[2], bottomBow, droopStart, bottomDroop, u)
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -103,10 +116,16 @@ class FrameEditView @JvmOverloads constructor(
         fun vy(p: PaperPoint) = g.toViewY(p.y)
         path.reset()
         path.moveTo(vx(h[0]), vy(h[0]))
-        // 二次曲线经过中点手柄：控制点 = 2 × 中点 − 两端中点
-        path.quadTo(2 * vx(h[4]) - (vx(h[0]) + vx(h[1])) / 2, 2 * vy(h[4]) - (vy(h[0]) + vy(h[1])) / 2, vx(h[1]), vy(h[1]))
+        // 上下缘按边界模型逐段画出（抛物线弯曲与书脊下沉）
+        for (i in 1..EDGE_STEPS) {
+            val p = topEdge(i.toDouble() / EDGE_STEPS)
+            path.lineTo(vx(p), vy(p))
+        }
         path.lineTo(vx(h[2]), vy(h[2]))
-        path.quadTo(2 * vx(h[5]) - (vx(h[3]) + vx(h[2])) / 2, 2 * vy(h[5]) - (vy(h[3]) + vy(h[2])) / 2, vx(h[3]), vy(h[3]))
+        for (i in EDGE_STEPS - 1 downTo 0) {
+            val p = bottomEdge(i.toDouble() / EDGE_STEPS)
+            path.lineTo(vx(p), vy(p))
+        }
         path.close()
         canvas.drawPath(path, linePaint)
         for (p in h) {
@@ -143,8 +162,16 @@ class FrameEditView @JvmOverloads constructor(
                         // 移动角点时保持弯曲量不变
                         corners[active] = p
                     }
-                    4 -> topBow = FrameGeometry.bow(corners[0], corners[1], p)
-                    5 -> bottomBow = FrameGeometry.bow(corners[3], corners[2], p)
+                    4 -> {
+                        topDroop = 0.0
+                        if (bottomDroop == 0.0) droopStart = 0.0
+                        topBow = FrameGeometry.bow(corners[0], corners[1], p)
+                    }
+                    5 -> {
+                        bottomDroop = 0.0
+                        if (topDroop == 0.0) droopStart = 0.0
+                        bottomBow = FrameGeometry.bow(corners[3], corners[2], p)
+                    }
                 }
                 invalidate()
                 return true
@@ -162,5 +189,9 @@ class FrameEditView @JvmOverloads constructor(
 
     private fun notifyChanged() {
         onFrameChanged?.invoke(frame)
+    }
+
+    private companion object {
+        const val EDGE_STEPS = 24
     }
 }
