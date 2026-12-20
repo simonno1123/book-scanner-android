@@ -3,6 +3,7 @@ package app.bookscanner.processing
 import android.graphics.Bitmap
 import app.bookscanner.backend.AutoCrop
 import app.bookscanner.backend.DetectedCrop
+import app.bookscanner.backend.PageBow
 import app.bookscanner.backend.PageDetector
 import app.bookscanner.backend.PaperAnalysis
 import app.bookscanner.backend.PaperFrame
@@ -43,7 +44,7 @@ object PageImaging {
     }
 
     /**
-     * V-01b：现有自动裁边没把握时，再用书页检测器找纸张。返回 null 表示仍没把握（保留整页）。
+     * V-01b：现有自动裁边没把握时，再用书页检测器找纸张；V-03：同时估计上下边弯曲以便展平。返回 null 表示仍没把握（保留整页）。
      * 先缩小到长边 800 再取像素，避免整张大图占用内存。坐标与 [analyze] 相同（本区域内归一化）。
      */
     fun detect(page: Bitmap, seamLeft: Boolean?): PaperFrame? {
@@ -57,7 +58,9 @@ object PageImaging {
         } finally {
             if (small !== page) small.recycle()
         }
-        return DetectedCrop.accept(PageDetector.detect(argb, w, h), seamLeft)
+        // V-03：检测到书页后再估计上下边弯曲，裁边时一并展平（没把握时保持直边）
+        val found = PageDetector.detect(argb, w, h)?.let { it.copy(frame = PageBow.refine(argb, w, h, it.frame)) }
+        return DetectedCrop.accept(found, seamLeft)
     }
 
     /** Confirmed or conservatively validated geometry. Null means keep the input for review.
