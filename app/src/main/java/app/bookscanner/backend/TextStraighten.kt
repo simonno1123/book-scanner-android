@@ -173,8 +173,8 @@ object TextStraighten {
         return m to false
     }
 
-    /** 比周围（约 1/40 短边的方窗）平均亮度暗得多的像素，返回 [x0, y0, x1, y1, …]。 */
-    private fun darkPixels(luma: IntArray, width: Int, height: Int, mask: BooleanArray): IntArray {
+    /** 比周围（约 1/40 短边的方窗）平均亮度暗得多的像素，返回 [x0, y0, x1, y1, …]。V-13b（[TextDewarp]）共用。 */
+    internal fun darkPixels(luma: IntArray, width: Int, height: Int, mask: BooleanArray): IntArray {
         val stride = width + 1
         val integral = LongArray(stride * (height + 1))
         for (y in 0 until height) {

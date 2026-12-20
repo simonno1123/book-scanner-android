@@ -51,6 +51,8 @@ import app.bookscanner.processing.OriginalCorrection
 import app.bookscanner.processing.PageAction
 import app.bookscanner.processing.PageImaging
 import app.bookscanner.processing.PageStraighten
+import app.bookscanner.processing.PageDewarp
+import app.bookscanner.backend.TextDewarp
 import app.bookscanner.backend.TextStraighten
 import app.bookscanner.processing.PageStatus
 import app.bookscanner.processing.OcrScript
@@ -830,7 +832,7 @@ class MainActivity : AppCompatActivity() {
     private fun pageActions(index: Int, page: File) {
         val count = store.pages().size
         val items = arrayOf("重拍此页", "在此页之前插入", "前移一页", "后移一页", "移到第…页", "换风格（扫描件 / 灰度 / 黑白 / 原图）",
-            "文字（识别 / 编辑 / 复制）", "拉直文字（校正倾斜）")
+            "文字（识别 / 编辑 / 复制）", "拉直文字（校正倾斜）", "拉直弯曲的文字行")
         MaterialAlertDialogBuilder(this)
             .setTitle("第 ${index + 1} 页")
             .setItems(items) { _, which ->
@@ -839,6 +841,7 @@ class MainActivity : AppCompatActivity() {
                     5 -> showStyles(index, page)
                     6 -> if (store.isPending(page)) toast("此页正在处理，请稍候") else openPageText(store, page, index)
                     7 -> straightenPage(index, page)
+                    8 -> dewarpPage(index, page)
                     1 -> {
                         if (detector.isRunning) setAuto(false)
                         setNextShot(NextShot.Insert(store, index))
@@ -1206,6 +1209,102 @@ class MainActivity : AppCompatActivity() {
                 if (pos >= 0) binding.thumbs.scrollToPosition(pos)
             }
             toast("已拉直第 ${index + 1} 页。不满意可点「撤销」恢复原页")
+        }
+    }
+
+    // ---------------------------------------------------------------- 弯曲文字行逐行拉直（V-13b）
+
+    /**
+     * 估计此页文字行的弯曲；有把握时先给出拉直后的小样，用户确认后才替换此页（可撤销）。
+     * 不自动执行；没把握（文字太少、各行弯得不一致、弯曲很小）时不改动。与 V-13 共用「正在拉直」标记。
+     */
+    private fun dewarpPage(index: Int, page: File) {
+        val target = store
+        if (target.isPending(page) || (restylingStore === target && page.name in restyling)) {
+            return toast("此页正在处理，请稍候")
+        }
+        if (straightening != null) return toast("正在拉直，请稍候")
+        straightening = page
+        toast("正在检测第 ${index + 1} 页文字行弯曲…")
+        lifecycleScope.launch {
+            val plan = withContext(Dispatchers.IO) {
+                try {
+                    PageDewarp.plan(page)
+                } catch (_: Exception) {
+                    null
+                } catch (_: OutOfMemoryError) {
+                    null
+                }
+            }
+            straightening = null
+            if (isDestroyed || target !== store) {
+                plan?.preview?.recycle()
+                return@launch
+            }
+            if (plan == null) {
+                toast("第 ${index + 1} 页文字行基本是直的，或弯得不一致、文字太少，没有把握拉直，页面未改动。整页倾斜请用「拉直文字（校正倾斜）」")
+                return@launch
+            }
+            val preview = plan.preview
+            val pad = (16 * resources.displayMetrics.density).roundToInt()
+            val content = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(context).apply {
+                    text = "检测到文字行弯曲。下面是逐行拉直后的样子，请看清文字没有变形或错行再确认；确认后替换此页，可点「撤销」恢复。\n" +
+                        "之后如果换风格或重新处理，会从原图重新生成，需要再拉直一次。"
+                    setPadding(pad, pad / 2, pad, pad / 2)
+                })
+                if (preview != null) addView(ImageView(context).apply {
+                    adjustViewBounds = true
+                    setImageBitmap(preview)
+                }, LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.55f).roundToInt()
+                ))
+            }
+            val dialog = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("拉直第 ${index + 1} 页的弯曲文字行")
+                .setView(content)
+                .setPositiveButton("确认拉直") { _, _ -> applyDewarp(index, page, target, plan) }
+                .setNegativeButton("取消", null)
+                .create()
+            dialog.setOnDismissListener { preview?.recycle() }
+            dialog.show()
+        }
+    }
+
+    private fun applyDewarp(index: Int, page: File, target: PageStore, plan: PageDewarp.Plan) {
+        if (straightening != null) return toast("正在拉直，请稍候")
+        straightening = page
+        toast("正在拉直第 ${index + 1} 页…")
+        lifecycleScope.launch {
+            val result: Pair<File?, String?> = withContext(Dispatchers.IO) {
+                val out = try {
+                    PageDewarp.render(page, plan)
+                } catch (e: Exception) {
+                    return@withContext null to "拉直失败（${e.message ?: e.javaClass.simpleName}），页面未改动"
+                } ?: return@withContext null to "无法拉直（内存不足或页面已变化），页面未改动"
+                try {
+                    val file = target.applyStraighten(
+                        page, out, { true },
+                        { lines -> TextDewarp.mapLines(lines, plan.model, plan.width, plan.height) }
+                    )
+                    file to (if (file == null) "页面已变化或正在处理，结果已丢弃" else null)
+                } catch (e: Exception) {
+                    null to "保存失败（${e.message ?: e.javaClass.simpleName}），页面未改动"
+                } finally {
+                    out.recycle()
+                }
+            }
+            straightening = null
+            if (isDestroyed) return@launch
+            val file = result.first ?: return@launch toast(result.second ?: "未拉直")
+            lastShot = LastShot(target, "", 0L, listOf(page), files = listOf(file))
+            if (target === store) {
+                refreshPages()
+                val pos = store.indexOf(file)
+                if (pos >= 0) binding.thumbs.scrollToPosition(pos)
+            }
+            toast("已拉直第 ${index + 1} 页的文字行。不满意可点「撤销」恢复原页")
         }
     }
 

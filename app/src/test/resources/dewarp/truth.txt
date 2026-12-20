@@ -1,0 +1,17 @@
+bow_down_26 curved
+bow_up_14 curved
+bow_grows_down curved
+curl_right curved
+curl_left curved
+bow_tilt curved
+bow_figure curved
+bow_dense curved
+bow_large curved
+bow_columns curved
+bow_shadow curved
+flat_0 none
+tilt_only_3 none
+slight_bow none
+wavy_lines none
+blank none
+photo none
