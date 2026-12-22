@@ -19,7 +19,8 @@ object PageFinish {
     private const val MAX_TRIM = 0.10
     private const val MAX_SHIFT = 0.08
     private const val MAX_RESIDUAL = 0.0015
-    private const val KX = 4
+    /** 横向次数取高一些：靠书脊的一小段弯得最急。 */
+    private const val KX = 7
     private const val KY = 2
 
     /** 这一页在书里的位置：决定哪一侧是书页外缘（可能露出下面几页的书边）、哪一侧是书脊。 */

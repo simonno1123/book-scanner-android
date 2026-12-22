@@ -98,6 +98,12 @@ class PaperWarp(private val frame: PaperFrame) {
         }
     }
 
+    /** V-22：[enlarge]>1 时按比例放大输出，书在照片里占得小时保住笔画。 */
+    fun size(width: Int, height: Int, enlarge: Double): Pair<Int, Int> {
+        val (w, h) = size(width, height)
+        return (w * enlarge).roundToInt() to (h * enlarge).roundToInt()
+    }
+
     fun size(width: Int, height: Int): Pair<Int, Int> {
         require(width >= 2 && height >= 2)
         fun length(p: PaperPoint, q: PaperPoint) =
@@ -107,9 +113,9 @@ class PaperWarp(private val frame: PaperFrame) {
     }
 
     /** Opaque camera RGB. Reuses one scanline, consumed synchronously by writeRow. */
-    fun render(pixels: IntArray, width: Int, height: Int, writeRow: (Int, IntArray) -> Unit) {
+    fun render(pixels: IntArray, width: Int, height: Int, enlarge: Double = 1.0, writeRow: (Int, IntArray) -> Unit) {
         require(width.toLong() * height == pixels.size.toLong())
-        val (outW, outH) = size(width, height)
+        val (outW, outH) = size(width, height, enlarge)
         val row = IntArray(outW)
         for (y in 0 until outH) {
             val v = y * 32.0 / (outH - 1)

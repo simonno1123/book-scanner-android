@@ -83,6 +83,18 @@ object BookSpread {
         return Triple(start, at.toIntArray(), f.toFloatArray())
     }
 
+    /** V-22：几种尺寸各检测一次，四角逐个取中间值；只有一次成功时就用那一次。 */
+    fun agree(found: List<PageDetector.Result>): PageDetector.Result? {
+        if (found.size < 3) return found.firstOrNull()
+        fun mid(of: (PageDetector.Result) -> Double) = found.map(of).sorted()[found.size / 2]
+        fun corner(of: (PaperFrame) -> PaperPoint) = PaperPoint(mid { of(it.frame).x }, mid { of(it.frame).y })
+        return try {
+            PageDetector.Result(PaperFrame(corner { it.tl }, corner { it.tr }, corner { it.br }, corner { it.bl }), mid { it.confidence })
+        } catch (_: IllegalArgumentException) {
+            found.first()
+        }
+    }
+
     fun plan(reading: Reading, found: PageDetector.Result?): Plan? {
         if (reading.spread < MIN_SPREAD || !reading.vertical) return null
         val s = reading.top

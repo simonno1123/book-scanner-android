@@ -262,7 +262,7 @@ object FingerRemoval {
         if (corner && (bw > w * 0.3 || bh > h * 0.25)) return null
 
         // 局部网格：外扩 band + ring
-        val pad = band + ring + 1
+        val pad = (if (print != null) 5 * band else band) + ring + 1
         val gl = max(0, l - pad)
         val gt = max(0, t - pad)
         val gr = min(w - 1, r + pad)
@@ -324,6 +324,16 @@ object FingerRemoval {
                     val id = print[(gt + k / gw) * w + gl + k % gw]
                     if (id == 0 || id in marks) kind[k] = 1
                 }
+            } else if (print != null && d <= 5 * band) {
+                // V-22：手指投下的阴影，比纸暗、平滑、无色，又不是字（插图不符合这些条件）
+                val q = (gt + k / gw) * w + gl + k % gw
+                val y = luma(argb[q])
+                val right = luma(argb[if (q % w + 2 < w) q + 2 else q - 2])
+                val below = luma(argb[if (q + 2 * w < w * h) q + 2 * w else q - 2 * w])
+                if (print[q] == 0 && y * 100 < luma(fill) * 95 && y * 100 > luma(fill) * 40 &&
+                    (d <= 3 * band || abs(y - right) < 14 && abs(y - below) < 14) &&
+                    abs(cb(argb[q]) - cb(fill)) + abs(cr(argb[q]) - cr(fill)) <= 14
+                ) kind[k] = 1
             }
         }
         return Region(gl, gt, gw, gh, kind, fill, side, coreArea)

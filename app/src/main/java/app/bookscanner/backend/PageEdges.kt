@@ -69,7 +69,6 @@ object PageEdges {
             luma[y * w + x] = (77 * r + 150 * g + 29 * b) shr 8
             chroma[y * w + x] = maxOf(r, g, b) - minOf(r, g, b)
         }
-        val left = if (flip) 1 - text[2] else text[0]
         val centre = ArrayList<Double>()
         for (y in h / 5 until h * 4 / 5 step 4) for (x in w / 5 until w * 4 / 5 step 4) centre += luma[y * w + x].toDouble()
         val paper = PageFinish.percentile(centre.toDoubleArray(), 0.75)
@@ -78,7 +77,22 @@ object PageEdges {
         PageFinish.components(PageFinish.inkMask(luma, w, h, 14, 24), w, h) { pixels, n, _, _, cw, ch ->
             if (ch < h * 0.03 && ch >= 4 && cw < h * 0.05 && n > 8) for (i in 0 until n) glyph[pixels[i]] = true
         }
-        val outer = outerEdge(luma, glyph, w, h, paper, left)
+        // V-22：文字行给出的左边界是按格取的，会漏掉行首（右页为行尾）的一两个字。
+        // 从那里逐列往外走，直到连续一段没有笔画，才算空白页边
+        var ink = ((if (flip) 1 - text[2] else text[0]) * w).toInt().coerceIn(0, w - 1)
+        var blank = 0
+        var column = ink
+        while (column > 0 && blank < 14) {
+            column--
+            var n = 0
+            for (y in h / 20 until h * 19 / 20) if (glyph[y * w + column]) n++
+            if (n >= 4) {
+                ink = column
+                blank = 0
+            } else blank++
+        }
+        val left = ink.toDouble() / w
+        val outer = longEdge(luma, glyph, w, h, paper, left, 0.75, 60)
 
         var mask = BooleanArray(w * h) { luma[it] > 0.55 * paper && chroma[it] < 45 }
         mask = PageFinish.window(mask, w, h, 15, true, true)
@@ -87,8 +101,7 @@ object PageEdges {
         mask = PageFinish.window(mask, w, h, 15, false, false)
         val from = ((outer?.let { max(it[0], it[1]) } ?: 0.0) * w).toInt() + 6
         val top = paperEdge(mask, w, h, from, (text[1].coerceIn(0.02, 0.4) * h).toInt(), true)
-        val bottom = paperEdge(mask, w, h, from, (text[3].coerceIn(0.6, 0.98) * h).toInt(), false)
-        if (outer == null && top == null && bottom == null) return null
+        var bottom = paperEdge(mask, w, h, from, (text[3].coerceIn(0.6, 0.98) * h).toInt(), false)
         // 文字上下的页眉、页码也不能被挤压：可挪动的范围止于最外面的一行字
         var firstInk = text[1]
         var lastInk = text[3]
@@ -98,15 +111,29 @@ object PageEdges {
             var n = 0
             for (x in from + 4 until w - 8) if (glyph[y * w + x]) n++
             val v = y.toDouble() / h
-            if (n > 6 && v > t0 + 0.02 && v < firstInk) firstInk = v
-            if (n > 6 && v < b0 - 0.02 && v > lastInk) lastInk = v
+            if (n > 2 && v > t0 + 0.02 && v < firstInk) firstInk = v
+            if (n > 2 && v < b0 - 0.02 && v > lastInk) lastInk = v
         }
-        return Shape(flip, outer, top, bottom, left - 0.012, firstInk - 0.012, lastInk + 0.012)
+        // V-22：书的下边也会露出下层书页的边线，同样取文字以下最靠内的长边
+        val down = min(h, h * 15 / 100)
+        val under = longEdge(
+            IntArray(down * w) { luma[(h - 1 - it % down) * w + it / down] },
+            BooleanArray(down * w) { glyph[(h - 1 - it % down) * w + it / down] },
+            down, w, paper, (1 - lastInk) * h / down, 0.55, 40
+        )?.let { e ->
+            val k = down.toDouble() / h
+            doubleArrayOf(1 - e[0] * k, (e[0] - e[1] - 4 * e[2]) * k, 4 * e[2] * k)
+        }
+        if (under != null && (bottom == null || curve(under, 0.5) < curve(bottom, 0.5))) bottom = under
+        if (outer == null && top == null && bottom == null) return null
+        return Shape(flip, outer, top, bottom, left - 0.006, firstInk - 0.012, lastInk + 0.012)
     }
 
-    /** 文字左侧最靠内的一条贯穿全高、不穿过文字的长边。 */
-    private fun outerEdge(luma: IntArray, glyph: BooleanArray, w: Int, h: Int, paper: Double, textLeft: Double): DoubleArray? {
-        val limit = ((textLeft - 0.012) * w).toInt()
+    /** 文字左侧最靠内、不穿过文字的一条长边：至少 [need] 的行上看得到，上下两端相差不超过 [slope] 像素。 */
+    private fun longEdge(
+        luma: IntArray, glyph: BooleanArray, w: Int, h: Int, paper: Double, textLeft: Double, need: Double, slope: Int
+    ): DoubleArray? {
+        val limit = min(w - 8, (textLeft * w - 12).toInt())
         if (limit < 12) return null
         val rows = (20 until h - 20 step 10).toList()
         val wide = limit + 6
@@ -138,7 +165,7 @@ object PageEdges {
         }
         var inner = -1.0
         val found = ArrayList<DoubleArray>()
-        for (a in 2 until limit step 2) for (b in max(2, a - 60)..min(limit - 1, a + 60) step 2) for (c in -12..12 step 3) {
+        for (a in 2 until limit step 2) for (b in max(2, a - slope)..min(limit - 1, a + slope) step 2) for (c in -12..12 step 3) {
             var good = 0
             var crossed = 0
             var sum = 0.0
@@ -155,7 +182,7 @@ object PageEdges {
                 if (ink[i][k]) crossed++
                 sum += x
             }
-            if (!inside || good < 0.75 * rows.size || crossed > 0.03 * rows.size) continue
+            if (!inside || good < need * rows.size || crossed > 0.03 * rows.size) continue
             val mean = sum / rows.size
             inner = max(inner, mean)
             found += doubleArrayOf(mean, good.toDouble(), a.toDouble(), b.toDouble(), c.toDouble())
