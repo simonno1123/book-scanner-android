@@ -50,6 +50,20 @@ object PageFingers {
         }
     }
 
+    /** 在可写的原尺寸页面上就地盖掉 [res] 的区域。 */
+    internal fun fill(out: Bitmap, res: FingerRemoval.Result) {
+        for (r in res.regions) {
+            val b = res.bounds(r, out.width, out.height)
+            val bw = b[2] - b[0]
+            val bh = b[3] - b[1]
+            if (bw <= 0 || bh <= 0) continue
+            val block = IntArray(bw * bh)
+            out.getPixels(block, 0, bw, b[0], b[1], bw, bh)
+            res.fill(r, block, b[0], b[1], bw, bh, out.width, out.height)
+            out.setPixels(block, 0, bw, b[0], b[1], bw, bh)
+        }
+    }
+
     /** 读整页原尺寸并盖掉手指。内存不足或页面尺寸已变时返回 null。 */
     fun render(page: File, plan: Plan): Bitmap? {
         val src = try {
@@ -75,16 +89,7 @@ object PageFingers {
         }
         return try {
             val res = plan.result
-            for (r in res.regions) {
-                val b = res.bounds(r, out.width, out.height)
-                val bw = b[2] - b[0]
-                val bh = b[3] - b[1]
-                if (bw <= 0 || bh <= 0) continue
-                val block = IntArray(bw * bh)
-                out.getPixels(block, 0, bw, b[0], b[1], bw, bh)
-                res.fill(r, block, b[0], b[1], bw, bh, out.width, out.height)
-                out.setPixels(block, 0, bw, b[0], b[1], bw, bh)
-            }
+            fill(out, res)
             out
         } catch (_: OutOfMemoryError) {
             out.recycle()

@@ -3,6 +3,7 @@ package app.bookscanner.processing
 import android.graphics.Bitmap
 import app.bookscanner.PageCorrections
 import app.bookscanner.backend.BookSpread
+import app.bookscanner.backend.PageFinish
 import app.bookscanner.backend.PaperFrame
 import app.bookscanner.backend.PaperIssue
 import app.bookscanner.backend.PaperReport
@@ -53,7 +54,11 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?,
         val frame = half?.frame ?: auto ?: detected
         val quality = if (half != null || detected != null) detectedQuality(report, half?.cut == true)
             else scanQuality(report, options.autoCrop, frame != null)
-        val output = renderScan(page, frame, options.scanMode, budget, finish = half != null || detected != null)
+        val output = renderScan(page, frame, options.scanMode, budget, finish = if (half == null && detected == null) null else when (seamLeft) {
+            null -> PageFinish.Side.SINGLE
+            true -> PageFinish.Side.RIGHT_PAGE
+            false -> PageFinish.Side.LEFT_PAGE
+        })
             ?: return ScannedPage(page, fallback)
         ScannedPage(output, quality)
     } catch (_: OutOfMemoryError) {
@@ -66,20 +71,14 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?,
 /** Manual and automatic paths share exactly the same colour processing.
  * Only write to a fresh image. Budget includes tone scratch even on warped pages.
  */
-internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget: Long, finish: Boolean = false): Bitmap? {
+internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget: Long, finish: PageFinish.Side? = null): Bitmap? {
     if (frame == null && mode == ScanMode.ORIGINAL) return page
     val scratch = if (mode == ScanMode.ORIGINAL) 0L else ScanTone.scratch(page.width, page.height)
     val available = budget - scratch
     val target = if (frame != null) {
         val warped = PageImaging.correct(page, frame, available) ?: return null
-        // V-20：沿文字行展平并裁到纸面。只用于自动裁边；用户手动确认的边界原样执行
-        val done = if (finish) try {
-            PageFinisher.apply(warped)
-        } catch (_: RuntimeException) {
-            null
-        } else null
-        if (done != null) warped.recycle()
-        done ?: warped
+        // V-20/21：沿文字行展平、裁齐页边、去掉按书的手指。只用于自动裁边；用户手动确认的边界原样执行
+        if (finish != null) PageFinisher.apply(warped, finish) else warped
     } else {
         if (available < 4L * page.width * page.height) return null
         Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)

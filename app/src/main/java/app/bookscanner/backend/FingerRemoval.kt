@@ -10,7 +10,7 @@ import kotlin.math.roundToInt
  *
  * 只在很有把握时给结果，否则返回 null（页面不改动）：
  * - 肤色按 YCbCr 判断，并且必须比纸色明显偏红（泛黄旧纸不会被当成手指）；
- * - 每块必须贴着某一条页边，贴边长度不超过该边 30%，伸进深度不超过 35%，面积在页面 0.15%–6% 之间，形状较实；
+ * - 每块必须贴着某一条页边（或压在一个页角上，V-21），贴边长度不超过该边 30%，伸进深度不超过 35%，面积在页面 0.15%–6% 之间，形状较实；
  * - 四周一圈大部分是纸、字或阴影（无色），说明它压在纸上，而不是彩色插图的一部分；
  * - 整页肤色太多（照片页）、不合条件的大块肤色太多（贴边插图、装饰条）或候选超过 4 块时，一律不处理。
  * 盖色取手指四周的纸色。手指边缘外的一圈只盖掉阴影和残留肤色，深色文字保留。
@@ -114,8 +114,11 @@ object FingerRemoval {
         return max(1, (width * s).roundToInt()) to max(1, (height * s).roundToInt())
     }
 
-    /** 在分析图（ARGB，长边约 [SIZE]）上找按书的手指。没把握或没有手指时返回 null。 */
-    fun detect(argb: IntArray, w: Int, h: Int): Result? {
+    /**
+     * 在分析图（ARGB，长边约 [SIZE]）上找按书的手指。没把握或没有手指时返回 null。
+     * [print] 为 [PageFinish.print] 给出的文字块编号：给出时外圈除文字外全部盖掉（阴影也去掉），否则只按颜色判断。
+     */
+    fun detect(argb: IntArray, w: Int, h: Int, print: IntArray? = null): Result? {
         if (w < 120 || h < 120 || argb.size < w * h) return null
         val n = w * h
         val minDim = min(w, h)
@@ -186,7 +189,7 @@ object FingerRemoval {
             val area = box[4]
             if (area < minArea) continue
             val pixels = order.copyOfRange(starts[id], starts[id] + area)
-            val region = qualify(argb, w, h, label, id, pixels, area, box[0], box[1], box[2], box[3], edge, ring, band, paperCb, paperCr, paper)
+            val region = qualify(argb, w, h, label, id, pixels, area, box[0], box[1], box[2], box[3], edge, ring, band, paperCb, paperCr, paper, print)
             if (region == null) otherSkin += area else regions += region
         }
         if (regions.isEmpty() || regions.size > 4) return null
@@ -197,7 +200,8 @@ object FingerRemoval {
 
     private fun qualify(
         argb: IntArray, w: Int, h: Int, label: IntArray, id: Int, pixels: IntArray, area: Int,
-        l: Int, t: Int, r: Int, b: Int, edge: Int, ring: Int, band: Int, paperCb: Int, paperCr: Int, paper: Int
+        l: Int, t: Int, r: Int, b: Int, edge: Int, ring: Int, band: Int, paperCb: Int, paperCr: Int, paper: Int,
+        print: IntArray?
     ): Region? {
         val n = w * h
         if (area > n * 0.06) return null
@@ -223,9 +227,9 @@ object FingerRemoval {
             ct -> Side.TOP
             else -> Side.BOTTOM
         }
-        // 只贴一条边（贴两条边的多半是角上的大块彩色）
-        val touching = listOf(cl, cr, ct, cbm).count { it > 0 }
-        if (touching > 1) return null
+        // 只贴一条边，或压在一个页角上（相邻两边）。贴着相对两边的是横贯页面的彩色
+        if (cl > 0 && cr > 0 || ct > 0 && cbm > 0) return null
+        val corner = (cl > 0 || cr > 0) && (ct > 0 || cbm > 0)
         val horizontal = side == Side.LEFT || side == Side.RIGHT
         val sideLen = if (horizontal) h else w
         val perpLen = if (horizontal) w else h
@@ -254,6 +258,8 @@ object FingerRemoval {
         val bw = r - l + 1
         val bh = b - t + 1
         if (area < bw * bh * 0.4) return null
+        // 页角上的彩色块可能是装饰：两个方向都限制得更小
+        if (corner && (bw > w * 0.3 || bh > h * 0.25)) return null
 
         // 局部网格：外扩 band + ring
         val pad = band + ring + 1
@@ -300,6 +306,12 @@ object FingerRemoval {
         }
         if (foreign > ringCount * 0.05) return null
 
+        // 指甲边、指纹褶皱也会被当成字：碰到手指本身的文字块不保护
+        val marks = HashSet<Int>()
+        if (print != null) for (k in dist.indices) {
+            if (dist[k] <= 2) marks += print[(gt + k / gw) * w + gl + k % gw]
+        }
+        val reach = if (print != null) (band * 1.4).roundToInt() else band
         val kind = ByteArray(gw * gh)
         var coreArea = 0
         for (k in 0 until gw * gh) {
@@ -307,8 +319,11 @@ object FingerRemoval {
             if (d == 0) {
                 kind[k] = 1
                 coreArea++
-            } else if (d <= band) {
-                kind[k] = 2
+            } else if (d <= reach) {
+                if (print == null) kind[k] = 2 else {
+                    val id = print[(gt + k / gw) * w + gl + k % gw]
+                    if (id == 0 || id in marks) kind[k] = 1
+                }
             }
         }
         return Region(gl, gt, gw, gh, kind, fill, side, coreArea)
@@ -406,7 +421,7 @@ object FingerRemoval {
         return brightAverage(samples) ?: (0xFF shl 24 or 0xF0F0F0)
     }
 
-    private fun brightAverage(samples: List<Int>): Int? {
+    internal fun brightAverage(samples: List<Int>): Int? {
         if (samples.size < 8) return null
         val bright = samples.sortedByDescending { luma(it) }.take(max(1, samples.size / 2))
         var r = 0L

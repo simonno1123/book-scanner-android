@@ -22,6 +22,9 @@ object PageFinish {
     private const val KX = 4
     private const val KY = 2
 
+    /** 这一页在书里的位置：决定哪一侧是书页外缘（可能露出下面几页的书边）、哪一侧是书脊。 */
+    enum class Side { SINGLE, LEFT_PAGE, RIGHT_PAGE }
+
     /** 一条文字行：x、y 均为归一化坐标。 */
     internal class Line(val x: DoubleArray, val y: DoubleArray)
 
@@ -30,7 +33,15 @@ object PageFinish {
      * [left] 等为成品四边再裁掉的比例。
      */
     class Plan(val shift: FloatArray, val left: Double, val top: Double, val right: Double, val bottom: Double,
-               val lines: Int, val maxShift: Double) {
+               val lines: Int, val maxShift: Double, internal val edges: PageEdges.Shape? = null) {
+        /** 成品 (u, v) 对应的原图位置，写入 out[0]、out[1]（归一化）。先还原页边拉直，再还原行弯曲。 */
+        fun source(u: Double, v: Double, out: DoubleArray) {
+            out[0] = u
+            out[1] = v
+            edges?.source(out)
+            out[1] += at(out[0], out[1])
+        }
+
         /** 位移场在 (u, v) 处的值，双线性插值。 */
         fun at(u: Double, v: Double): Double {
             val gx = u.coerceIn(0.0, 1.0) * (GRID - 1)
@@ -45,7 +56,7 @@ object PageFinish {
         }
     }
 
-    fun plan(argb: IntArray, w: Int, h: Int): Plan? {
+    fun plan(argb: IntArray, w: Int, h: Int, side: Side = Side.SINGLE): Plan? {
         if (h < 600 || w < 300) return null
         val luma = IntArray(w * h) {
             val p = argb[it]
@@ -69,15 +80,24 @@ object PageFinish {
         if (most > MAX_SHIFT) return null
         for (k in GRID until shift.size) if (shift[k] - shift[k - GRID] < -0.4 / (GRID - 1)) return null
         val bare = Plan(shift, 0.0, 0.0, 0.0, 0.0, lines.size, most)
-        val cap = doubleArrayOf(x0, y0, 1 - x1, 1 - y1).map { (it - 0.025).coerceIn(0.0, MAX_TRIM) }
-        val cut = trim(argb, luma, w, h, bare, cap)
-        return Plan(shift, cut[0], cut[1], cut[2], cut[3], lines.size, most)
+        val cap = doubleArrayOf(x0, y0, 1 - x1, 1 - y1)
+        for (i in 0..3) cap[i] = (cap[i] - 0.025).coerceIn(0.0, MAX_TRIM)
+        val edges = if (side == Side.SINGLE) null else
+            PageEdges.find(argb, w, h, bare, side == Side.RIGHT_PAGE, doubleArrayOf(x0, y0, x1, y1))
+        val shaped = Plan(shift, 0.0, 0.0, 0.0, 0.0, lines.size, most, edges)
+        // 已找到页边的一侧直接裁到页边；书脊一侧不裁；其余各侧仍逐格裁到纸面
+        val start = edges?.cuts() ?: DoubleArray(4)
+        for (i in 0..3) if (start[i] > 0) cap[i] = 0.0
+        if (side == Side.LEFT_PAGE) cap[2] = 0.0
+        if (side == Side.RIGHT_PAGE) cap[0] = 0.0
+        val cut = trim(argb, luma, w, h, shaped, cap, start)
+        return Plan(shift, cut[0], cut[1], cut[2], cut[3], lines.size, most, edges)
     }
 
     // ---------------------------------------------------------------- 文字行
 
     internal fun findLines(luma: IntArray, w: Int, h: Int): List<Line> {
-        val ink = inkMask(luma, w, h)
+        val ink = inkMask(luma, w, h, 20, 14)
         // 去掉大块（插图、阴影边）和噪点，只留字大小的笔画
         val glyph = BooleanArray(w * h)
         components(ink, w, h) { pixels, n, _, _, cw, ch ->
@@ -119,6 +139,42 @@ object PageFinish {
         return out
     }
 
+    /**
+     * 印刷文字所占的区域（包括页码、短标题），用来保证清理页边时不伤到字。
+     * 返回分析图 [aw]×[ah] 上每个像素所属文字块的编号（从 1 起），0 表示不是文字。
+     */
+    fun print(luma: IntArray, w: Int, h: Int, aw: Int, ah: Int): IntArray {
+        val glyph = BooleanArray(w * h)
+        components(inkMask(luma, w, h, 20, 14), w, h) { pixels, n, _, _, cw, ch ->
+            if (ch < h * 0.028 && cw < h * 0.05 && n > 6) for (i in 0 until n) glyph[pixels[i]] = true
+        }
+        val gap = max(3, (h * 0.022).toInt())
+        var m = window(glyph, w, h, gap, true, true)
+        m = window(m, w, h, 3, false, true)
+        m = window(m, w, h, gap, true, false)
+        m = window(m, w, h, 3, false, false)
+        val out = IntArray(aw * ah)
+        val pad = max(2, (ah * 0.0045).roundToInt())
+        var id = 0
+        components(m, w, h) { pixels, n, left, top, cw, ch ->
+            // 贴着画面边缘的多半是桌面、衣服，不当成文字
+            if (cw >= 0.008 * h && ch >= 0.006 * h && ch <= 0.045 * h &&
+                left > 2 && top > 2 && left + cw < w - 2 && top + ch < h - 2) {
+                id++
+                var last = -1
+                for (i in 0 until n) {
+                    val ax = min(aw - 1, (pixels[i] % w) * aw / w)
+                    val ay = min(ah - 1, (pixels[i] / w) * ah / h)
+                    if (ay * aw + ax == last) continue
+                    last = ay * aw + ax
+                    for (y in max(0, ay - pad)..min(ah - 1, ay + pad)) for (x in max(0, ax - pad)..min(aw - 1, ax + pad))
+                        out[y * aw + x] = id
+                }
+            }
+        }
+        return out
+    }
+
     /** 去掉偏离平滑曲线的点（标点、上下标、短横）；整行都不平滑时丢弃。 */
     private fun clean(xs: DoubleArray, ys: DoubleArray): Line? {
         val n = xs.size
@@ -136,8 +192,8 @@ object PageFinish {
         return Line(DoubleArray(keep.size) { xs[keep[it]] }, DoubleArray(keep.size) { ys[keep[it]] })
     }
 
-    /** 局部阈值：3×3 高斯平滑后，比 41×41 邻域均值暗 14 以上的像素。 */
-    private fun inkMask(luma: IntArray, w: Int, h: Int): BooleanArray {
+    /** 局部阈值：3×3 高斯平滑后，比边长 2r+1 邻域均值暗 [dark] 以上的像素。 */
+    internal fun inkMask(luma: IntArray, w: Int, h: Int, r: Int, dark: Int): BooleanArray {
         val s = IntArray(w * h)
         for (y in 0 until h) {
             val a = max(0, y - 1) * w
@@ -158,7 +214,6 @@ object PageFinish {
                 sum[(y + 1) * (w + 1) + x + 1] = sum[y * (w + 1) + x + 1] + row
             }
         }
-        val r = 20
         val out = BooleanArray(w * h)
         for (y in 0 until h) {
             val t = max(0, y - r) * (w + 1)
@@ -167,14 +222,14 @@ object PageFinish {
                 val l = max(0, x - r)
                 val q = min(w, x + r + 1)
                 val area = (q - l).toLong() * ((b - t) / (w + 1))
-                out[y * w + x] = (s[y * w + x] + 14) * area < sum[b + q] - sum[b + l] - sum[t + q] + sum[t + l]
+                out[y * w + x] = (s[y * w + x] + dark) * area < sum[b + q] - sum[b + l] - sum[t + q] + sum[t + l]
             }
         }
         return out
     }
 
     /** 8 连通区域逐个回调：像素下标、个数、左、上、宽、高。数组在下一次回调时复用。 */
-    private inline fun components(
+    internal inline fun components(
         mask: BooleanArray, w: Int, h: Int,
         visit: (pixels: IntArray, n: Int, left: Int, top: Int, width: Int, height: Int) -> Unit
     ) {
@@ -210,7 +265,7 @@ object PageFinish {
     }
 
     /** 一维膨胀（窗口内任一为真）或腐蚀（窗口内全为真，画面外不算假）。 */
-    private fun window(m: BooleanArray, w: Int, h: Int, size: Int, across: Boolean, grow: Boolean): BooleanArray {
+    internal fun window(m: BooleanArray, w: Int, h: Int, size: Int, across: Boolean, grow: Boolean): BooleanArray {
         val out = BooleanArray(w * h)
         // 膨胀与腐蚀的窗口互为镜像，先后各做一次不会移位
         val before = if (grow) size - 1 - size / 2 else size / 2
@@ -301,7 +356,7 @@ object PageFinish {
     }
 
     /** 带权、带对角阻尼的最小二乘（正规方程 + 选主元消去）。 */
-    private fun leastSquares(rows: Array<DoubleArray>, y: DoubleArray, w: DoubleArray, damp: DoubleArray): DoubleArray? {
+    internal fun leastSquares(rows: Array<DoubleArray>, y: DoubleArray, w: DoubleArray, damp: DoubleArray): DoubleArray? {
         val n = damp.size
         val a = Array(n) { i -> DoubleArray(n + 1).also { it[i] = damp[i] } }
         for (r in rows.indices) {
@@ -335,7 +390,7 @@ object PageFinish {
         return x
     }
 
-    private fun percentile(v: DoubleArray, p: Double): Double {
+    internal fun percentile(v: DoubleArray, p: Double): Double {
         val s = v.sortedArray()
         return s[((s.size - 1) * p).roundToInt()]
     }
@@ -343,16 +398,18 @@ object PageFinish {
     // ---------------------------------------------------------------- 裁边
 
     /** 每次把最不像纸的一边往里收一格，直到四边都是纸或到达 [cap]（左、上、右、下）。 */
-    private fun trim(argb: IntArray, luma: IntArray, w: Int, h: Int, plan: Plan, cap: List<Double>): DoubleArray {
+    private fun trim(argb: IntArray, luma: IntArray, w: Int, h: Int, plan: Plan, cap: DoubleArray, start: DoubleArray): DoubleArray {
         val sh = 600
         val sw = max(100, (w * 600.0 / h).roundToInt())
         val light = IntArray(sw * sh)
         val chroma = IntArray(sw * sh)
+        val at = DoubleArray(2)
         for (y in 0 until sh) for (x in 0 until sw) {
             val v = (y + 0.5) / sh
             val u = (x + 0.5) / sw
-            val cy = ((v + plan.at(u, v)) * h).toInt()
-            val cx = (u * w).toInt()
+            plan.source(u, v, at)
+            val cy = (at[1] * h).toInt()
+            val cx = (at[0] * w).toInt()
             var s = 0
             var r = 0
             var g = 0
@@ -375,7 +432,7 @@ object PageFinish {
         for (across in listOf(true, false)) paper = window(paper, sw, sh, 9, across, true)
         for (across in listOf(true, false)) paper = window(paper, sw, sh, 9, across, false)
 
-        val cut = IntArray(4)
+        val cut = IntArray(4) { (start[it] * if (it % 2 == 0) sw else sh).roundToInt() }
         val limit = IntArray(4) { (cap[it] * if (it % 2 == 0) sw else sh).toInt() }
         fun share(side: Int): Double {
             val across = side % 2 == 1
@@ -404,6 +461,6 @@ object PageFinish {
             if (worst < 0) break
             cut[worst]++
         }
-        return DoubleArray(4) { cut[it].toDouble() / if (it % 2 == 0) sw else sh }
+        return DoubleArray(4) { if (start[it] > 0) start[it] else cut[it].toDouble() / if (it % 2 == 0) sw else sh }
     }
 }
