@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import app.bookscanner.backend.AutoCrop
 import app.bookscanner.backend.BookSpread
 import app.bookscanner.backend.DetectedCrop
+import app.bookscanner.backend.FingerRemoval
 import app.bookscanner.backend.PageBow
 import app.bookscanner.backend.PageDetector
 import app.bookscanner.backend.PaperAnalysis
@@ -66,29 +67,49 @@ object PageImaging {
 
     /** V-20：在整张双页照片上找书脊和整本书。没把握时返回 null，仍按预览分割线拆分。 */
     internal fun spread(photo: Bitmap): BookSpread.Plan? {
-        val scale = minOf(1.0, 800.0 / maxOf(photo.width, photo.height))
-        val w = (photo.width * scale).roundToInt()
-        val h = (photo.height * scale).roundToInt()
-        if (minOf(w, h) < 64) return null
-        val small = if (scale < 1.0) Bitmap.createScaledBitmap(photo, w, h, true) else photo
-        val argb = try {
-            IntArray(w * h).also { small.getPixels(it, 0, w, 0, 0, w, h) }
-        } finally {
-            if (small !== photo) small.recycle()
+        val sizes = intArrayOf(1000, 800, 640)
+        val found = ArrayList<PageDetector.Result>()
+        var reading: BookSpread.Reading? = null
+        for (size in sizes) {
+            val small = shrink(photo, size)
+            val w = small.width
+            val h = small.height
+            if (minOf(w, h) < 64) return null
+            val argb = try {
+                IntArray(w * h).also { small.getPixels(it, 0, w, 0, 0, w, h) }
+            } finally {
+                if (small !== photo) small.recycle()
+            }
+            if (size == 1000) {
+                reading = BookSpread.read(IntArray(w * h) { FingerRemoval.luma(argb[it]) }, w, h)
+                if (reading.spread < BookSpread.MIN_SPREAD || !reading.vertical) return null
+            }
+            PageDetector.detect(argb, w, h)?.let { found += it }
         }
-        val luma = IntArray(w * h) {
-            val p = argb[it]
-            (77 * (p ushr 16 and 255) + 150 * (p ushr 8 and 255) + 29 * (p and 255)) shr 8
+        return BookSpread.plan(reading ?: return null, BookSpread.agree(found))
+    }
+
+    /**
+     * V-22：缩到长边 [size]。先逐级减半再缩放：一步缩小很多倍会漏掉大部分像素，
+     * 实拍中曾使外框偏斜。可能返回 [page] 本身。
+     */
+    internal fun shrink(page: Bitmap, size: Int): Bitmap {
+        var small = page
+        fun to(w: Int, h: Int) {
+            val next = Bitmap.createScaledBitmap(small, maxOf(1, w), maxOf(1, h), true)
+            if (small !== page && small !== next) small.recycle()
+            small = next
         }
-        val reading = BookSpread.read(luma, w, h)
-        if (reading.spread < BookSpread.MIN_SPREAD || !reading.vertical) return null
-        return BookSpread.plan(reading, PageDetector.detect(argb, w, h))
+        while (maxOf(small.width, small.height) >= 2 * size) to(small.width / 2, small.height / 2)
+        val edge = maxOf(small.width, small.height)
+        if (edge > size) to((small.width.toDouble() * size / edge).roundToInt(), (small.height.toDouble() * size / edge).roundToInt())
+        return small
     }
 
     /** Confirmed or conservatively validated geometry. Null means keep the input for review.
      * Budget covers the source copy, output ARGB pixels and line buffer.
      */
-    fun correct(page: Bitmap, confirmed: PaperFrame, budgetBytes: Long): Bitmap? {
+    fun correct(page: Bitmap, confirmed: PaperFrame, budgetBytes: Long, enlarge: Boolean = false): Bitmap? {
         val w = page.width
         val h = page.height
         if (minOf(w, h) < 2 || w.toLong() * h > Int.MAX_VALUE) return null
@@ -97,13 +118,15 @@ object PageImaging {
         } catch (_: IllegalArgumentException) {
             return null
         }
-        val (ow, oh) = warp.size(w, h)
+        val want = if (enlarge) (2200.0 / warp.size(w, h).second).coerceIn(1.0, 1.6) else 1.0
+        val scale = if (want > 1 && warp.size(w, h, want).let { (a, b) -> fitsBudget(w, h, a, b, budgetBytes) }) want else 1.0
+        val (ow, oh) = warp.size(w, h, scale)
         if (!fitsBudget(w, h, ow, oh, budgetBytes)) return null
         val pixels = IntArray(w * h)
         page.getPixels(pixels, 0, w, 0, 0, w, h)
         val result = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
         try {
-            warp.render(pixels, w, h) { y, row -> result.setPixels(row, 0, ow, 0, y, ow, 1) }
+            warp.render(pixels, w, h, scale) { y, row -> result.setPixels(row, 0, ow, 0, y, ow, 1) }
             return result
         } catch (error: Throwable) {
             result.recycle()

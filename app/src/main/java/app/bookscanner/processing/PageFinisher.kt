@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import app.bookscanner.backend.BorderTidy
 import app.bookscanner.backend.FingerRemoval
 import app.bookscanner.backend.PageFinish
+import app.bookscanner.backend.PageLight
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
@@ -18,14 +19,32 @@ internal object PageFinisher {
      * 返回处理好的页：可能是新图（[page] 已回收），也可能就是 [page]。
      * 哪一步没把握或内存不足就跳过哪一步，不会因此丢页。[page] 须可写。
      */
-    fun apply(page: Bitmap, side: PageFinish.Side): Bitmap {
+    fun apply(page: Bitmap, side: PageFinish.Side, whiten: Boolean): Bitmap {
         val flat = attempt { flatten(page, side) }
         val out = flat ?: page
         if (flat != null) page.recycle()
         attempt { clean(out) { argb, w, h, print -> FingerRemoval.detect(argb, w, h, print) } }
         // 只有裁齐过的页，页边的杂色才能确定不是版面内容
         if (flat != null) attempt { clean(out) { argb, w, h, print -> BorderTidy.detect(argb, w, h, print) } }
+        if (flat != null && whiten) attempt { even(out) }
         return out
+    }
+
+    /** V-22：去掉底色偏色，以及页边由手指、书脊和书页起伏造成的阴影。 */
+    private fun even(page: Bitmap) {
+        val (view, print) = look(page)
+        val light = PageLight.estimate(view.argb, view.w, view.h, print) ?: return
+        val w = page.width
+        sharpen(page)
+        val rows = IntArray(w * STRIP)
+        var y = 0
+        while (y < page.height) {
+            val n = min(STRIP, page.height - y)
+            page.getPixels(rows, 0, w, 0, y, w, n)
+            light.apply(rows, w, n, y, page.height)
+            page.setPixels(rows, 0, w, 0, y, w, n)
+            y += n
+        }
     }
 
     private inline fun <T> attempt(step: () -> T): T? = try {
@@ -36,25 +55,75 @@ internal object PageFinisher {
         null
     }
 
-    private fun clean(page: Bitmap, detect: (IntArray, Int, Int, IntArray) -> FingerRemoval.Result?) {
+    /** 反锐化掩模：补回两次重新采样损失的笔画清晰度。只按亮度调整，不产生彩边。 */
+    private fun sharpen(page: Bitmap) {
+        val w = page.width
+        val h = page.height
+        val r = 2
+        val rows = IntArray(w * (STRIP + 2 * r))
+        val light = IntArray(rows.size)
+        val sums = IntArray(w)
+        val out = IntArray(w * STRIP)
+        // 上一条写回后原像素已变，先留下交界处的原始行
+        var kept = IntArray(0)
+        var y = 0
+        while (y < h) {
+            val n = min(STRIP, h - y)
+            val top = max(0, y - r)
+            val end = min(h, y + n + r)
+            page.getPixels(rows, 0, w, 0, top, w, end - top)
+            kept.copyInto(rows)
+            for (i in 0 until (end - top) * w) light[i] = FingerRemoval.luma(rows[i])
+            val next = if (y + n < h) rows.copyOfRange((y + n - r - top) * w, (y + n - top) * w) else kept
+            for (j in 0 until n) {
+                val a = max(top, y + j - r) - top
+                val b = min(end - 1, y + j + r) - top
+                sums.fill(0)
+                for (k in a..b) for (x in 0 until w) sums[x] += light[k * w + x]
+                var s = 0
+                for (x in 0 until min(r, w)) s += sums[x]
+                for (x in 0 until w) {
+                    if (x + r < w) s += sums[x + r]
+                    if (x - r - 1 >= 0) s -= sums[x - r - 1]
+                    val count = (min(w - 1, x + r) - max(0, x - r) + 1) * (b - a + 1)
+                    val i = (y + j - top) * w + x
+                    val d = (light[i] - s / count) * 5 / 4
+                    val p = rows[i]
+                    out[j * w + x] = (255 shl 24) or ((((p ushr 16) and 255) + d).coerceIn(0, 255) shl 16) or
+                        ((((p ushr 8) and 255) + d).coerceIn(0, 255) shl 8) or ((p and 255) + d).coerceIn(0, 255)
+                }
+            }
+            page.setPixels(out, 0, w, 0, y, w, n)
+            kept = next
+            y += n
+        }
+    }
+
+    private class View(val argb: IntArray, val w: Int, val h: Int)
+
+    /** 分析用小图，以及同样大小的文字区域图。 */
+    private fun look(page: Bitmap): Pair<View, IntArray> {
         val small = scaled(page)
         val sw = small.width
         val sh = small.height
         val (aw, ah) = FingerRemoval.analysisSize(sw, sh)
         val argb = IntArray(sw * sh)
-        val view: IntArray
+        val view = IntArray(aw * ah)
         try {
             small.getPixels(argb, 0, sw, 0, 0, sw, sh)
             val tiny = if (aw == sw && ah == sh) small else Bitmap.createScaledBitmap(small, aw, ah, true)
-            view = IntArray(aw * ah)
             tiny.getPixels(view, 0, aw, 0, 0, aw, ah)
             if (tiny !== small) tiny.recycle()
         } finally {
             if (small !== page) small.recycle()
         }
         for (i in argb.indices) argb[i] = FingerRemoval.luma(argb[i])
-        val found = detect(view, aw, ah, PageFinish.print(argb, sw, sh, aw, ah)) ?: return
-        PageFingers.fill(page, found)
+        return View(view, aw, ah) to PageFinish.print(argb, sw, sh, aw, ah)
+    }
+
+    private fun clean(page: Bitmap, detect: (IntArray, Int, Int, IntArray) -> FingerRemoval.Result?) {
+        val (view, print) = look(page)
+        PageFingers.fill(page, detect(view.argb, view.w, view.h, print) ?: return)
     }
 
     private fun flatten(page: Bitmap, side: PageFinish.Side): Bitmap? {

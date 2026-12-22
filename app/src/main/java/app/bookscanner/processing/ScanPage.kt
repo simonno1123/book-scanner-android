@@ -37,7 +37,13 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?,
     val fallback = PageOutcome.Review("内存不足，已保留未处理整页")
     return try {
         val rt = Runtime.getRuntime()
-        val budget = PageCorrections.budget(rt.maxMemory(), rt.totalMemory() - rt.freeMemory())
+        fun left() = PageCorrections.budget(rt.maxMemory(), rt.totalMemory() - rt.freeMemory())
+        var budget = left()
+        // V-22：已用内存里包含尚未回收的临时数据，直接判断会误以为内存不足而整页不处理
+        if (budget < 12L * page.width * page.height) {
+            rt.gc()
+            budget = left()
+        }
         if (budget < 1024 * 1024) return ScannedPage(page, fallback)
         // V-20：双页照片已在整张照片上找到整本书时，直接用切到这一半的外框
         val (report, auto) = PageImaging.analyze(page, options.autoCrop && half == null, seamLeft.takeIf { options.autoCrop })
@@ -76,9 +82,9 @@ internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget
     val scratch = if (mode == ScanMode.ORIGINAL) 0L else ScanTone.scratch(page.width, page.height)
     val available = budget - scratch
     val target = if (frame != null) {
-        val warped = PageImaging.correct(page, frame, available) ?: return null
+        val warped = PageImaging.correct(page, frame, available, enlarge = finish != null) ?: return null
         // V-20/21：沿文字行展平、裁齐页边、去掉按书的手指。只用于自动裁边；用户手动确认的边界原样执行
-        if (finish != null) PageFinisher.apply(warped, finish) else warped
+        if (finish != null) PageFinisher.apply(warped, finish, mode != ScanMode.ORIGINAL) else warped
     } else {
         if (available < 4L * page.width * page.height) return null
         Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)

@@ -73,13 +73,21 @@ internal object ScanTone {
         val g = rgb ushr 8 and 255
         val b = rgb and 255
         val peak = maxOf(r, g, b)
-        val white = if (peak - minOf(r, g, b) >= 16) maxOf(paper, peak) else paper
+        val spread = peak - minOf(r, g, b)
+        val white = if (spread >= 16) maxOf(paper, peak) else paper
+        // 浅色印章、彩笔：不按 92% 提白，颜色不丢
+        if (spread >= 24) return BLACK or (tint(r, white) shl 16) or (tint(g, white) shl 8) or tint(b, white)
         return BLACK or (tone(r, white) shl 16) or (tone(g, white) shl 8) or tone(b, white)
     }
 
     private const val BLACK = -16777216
+
+    // V-22：纸面亮度的 92% 以上提成纯白（背面透字、纸纹），34% 以下为纯黑。按实拍与同类成品对比定
+    private fun tint(value: Int, paper: Int) =
+        minOf(tone(value, paper), ((value * 310 + paper / 2) / paper - 55).coerceIn(0, 255))
+
     private fun tone(value: Int, paper: Int) =
-        ((value * 310 + paper / 2) / paper - 55).coerceIn(0, 255)
+        ((value * 440 + paper / 2) / paper - 150).coerceIn(0, 255)
 
     private fun luma(rgb: Int) = (77 * (rgb ushr 16 and 255) +
         150 * (rgb ushr 8 and 255) + 29 * (rgb and 255)) ushr 8
