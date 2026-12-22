@@ -22,6 +22,6 @@
     <string name="reset_split">复位</string>
     <string name="more">更多</string>
     <string name="scan_mode">扫描效果（新拍的页生效）</string>
-    <string name="auto_crop">自动裁边拉正（没把握时保留整页并标待复核）</string>
+    <string name="auto_crop">自动裁边、展平并找书脊分页（没把握时保留整页）</string>
     <string name="ocr_script">文字识别语言（离线）</string>
 </resources>

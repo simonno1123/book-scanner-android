@@ -80,10 +80,13 @@ object ProcessingQueue {
 
             // Keep each warning attached to its logical page, including right-first spreads.
             val quality = mutableListOf<PageOutcome>()
+            var used = job.options
             val outputs = try {
                 val active = processor
                 if (active is DefaultPageProcessor) {
-                    active.scan(src, job.options).map {
+                    val scan = active.resolve(src, job.options)
+                    used = scan.options
+                    scan.pages.map {
                         quality += it.quality
                         it.bitmap
                     }
@@ -121,7 +124,7 @@ object ProcessingQueue {
             }
 
             val snapshot = CaptureFlow.settle(job.key, staged.size, null, quality)
-            val files = store.commit(job, staged, snapshot) ?: return Result(store, job, stale = true)
+            val files = store.commit(job, staged, snapshot, used) ?: return Result(store, job, stale = true)
             val flagged = snapshot.pages.count {
                 it.status == PageStatus.REVIEW || it.status == PageStatus.FAILED
             }

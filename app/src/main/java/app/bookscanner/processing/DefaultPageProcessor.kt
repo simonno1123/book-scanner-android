@@ -1,6 +1,7 @@
 package app.bookscanner.processing
 
 import android.graphics.Bitmap
+import app.bookscanner.backend.BookSpread
 import app.bookscanner.backend.PageRegion
 import app.bookscanner.backend.SplitPlanner
 import kotlin.math.max
@@ -12,7 +13,25 @@ class DefaultPageProcessor : PageProcessor {
     override fun process(photo: Bitmap, options: ProcessOptions): List<Bitmap> =
         scan(photo, options).map { it.bitmap }
 
-    internal fun scan(photo: Bitmap, options: ProcessOptions): List<ScannedPage> {
+    internal fun scan(photo: Bitmap, options: ProcessOptions): List<ScannedPage> = resolve(photo, options).pages
+
+    /** [options] 的分割位置已换成实际使用的位置，须随原图保存，之后手动校正才能对上同一半。 */
+    internal class Scan(val pages: List<ScannedPage>, val options: ProcessOptions)
+
+    /** V-20：双页先在整张照片上找书脊和整本书，再拆分；没把握或关闭自动裁边时用预览分割线。 */
+    internal fun resolve(photo: Bitmap, options: ProcessOptions): Scan {
+        val plan = if (options.splitSpread && options.autoCrop) try {
+            PageImaging.spread(photo)
+        } catch (_: RuntimeException) {
+            null
+        } catch (_: OutOfMemoryError) {
+            null
+        } else null
+        val used = if (plan != null) options.copy(splitAt = plan.splitAt) else options
+        return Scan(scan(photo, used, plan), used)
+    }
+
+    private fun scan(photo: Bitmap, options: ProcessOptions, plan: BookSpread.Plan?): List<ScannedPage> {
         val regions = options.pageRegions(photo.width, photo.height)
         val done = mutableListOf<ScannedPage>()
         try {
@@ -24,7 +43,8 @@ class DefaultPageProcessor : PageProcessor {
                 var owned = part
                 try {
                     val seamLeft = if (regions.size == 2) region.left > 0 else null
-                    val scanned = scanPage(part, options, seamLeft)
+                    val half = plan?.let { BookSpread.half(it, region, photo.width, photo.height) }
+                    val scanned = scanPage(part, options, seamLeft, half)
                     owned = scanned.bitmap
                     if (part !== photo && part !== owned) part.recycle()
                     val result = try {
