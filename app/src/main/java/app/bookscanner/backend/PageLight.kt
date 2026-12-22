@@ -98,8 +98,12 @@ class PageLight private constructor(private val w: Int, private val h: Int, priv
                 val t = weight[i] / 1000f
                 val wide = FloatArray(3) { c -> max(1f, at(paper[c], gw, gh, x, y)) }
                 val top = max(wide[0], max(wide[1], wide[2]))
+                val near = FloatArray(3) { c -> (wide[c] / max(1f, fine[c][i].toFloat())).coerceIn(1f, 4f) }
+                // 阴影三个通道一起变暗；只有某个通道变暗的是印章、彩色块，不能当阴影提亮
+                val least = min(near[0], min(near[1], near[2]))
+                val hued = max(near[0], max(near[1], near[2])) > least * 1.07f
                 for (c in 0..2) {
-                    val local = (wide[c] / max(1f, fine[c][i].toFloat())).coerceIn(1f, 4f)
+                    val local = if (hued) least else near[c]
                     gain[c][i] = (TARGET / if (tinted) top else wide[c]).coerceIn(1f, 2.5f) * (1 + (local - 1) * t)
                 }
             }
