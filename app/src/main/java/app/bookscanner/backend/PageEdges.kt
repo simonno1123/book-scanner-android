@@ -13,12 +13,12 @@ import kotlin.math.roundToInt
  * 贯穿全高的长边，上下边则沿纸面与桌面的交界拟合。只在页边空白里挪动像素，文字区域保持不动。
  * 哪一条边没把握，就保持原样。
  */
-internal object PageEdges {
+object PageEdges {
     private const val H = 1000
     private const val INSET = 0.006
 
     /** [flip] 为右页（外缘在右）。outer = 上端、下端位置与中部弯曲；top、bottom 为二次曲线系数（常数项在前）。 */
-    class Shape(
+    class Shape internal constructor(
         private val flip: Boolean, val outer: DoubleArray?, val top: DoubleArray?, val bottom: DoubleArray?,
         private val textLeft: Double, private val textTop: Double, private val textBottom: Double
     ) {
