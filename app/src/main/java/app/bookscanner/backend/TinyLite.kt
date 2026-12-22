@@ -123,7 +123,9 @@ internal class TinyLite(bytes: ByteArray) {
         val a = x.data
         val f = w.data
         val out = FloatArray(oh * ow * co)
-        if (depthwise) check(ci == co) { "Depth multiplier is not supported" }
+        // 逐通道卷积：每个输入通道产生 many 个输出通道
+        val many = if (depthwise) co / ci else 1
+        if (depthwise) check(many * ci == co)
         for (y in 0 until oh) for (xx in 0 until ow) {
             val o = (y * ow + xx) * co
             val y0 = y * sy - py
@@ -132,7 +134,8 @@ internal class TinyLite(bytes: ByteArray) {
                 val s = ((y0 + j) * wide + x0 + i) * ci
                 if (depthwise) {
                     val q = (j * kw + i) * co
-                    for (c in 0 until co) out[o + c] += a[s + c] * f[q + c]
+                    if (many == 1) for (c in 0 until co) out[o + c] += a[s + c] * f[q + c]
+                    else for (c in 0 until co) out[o + c] += a[s + c / many] * f[q + c]
                 } else {
                     for (c in 0 until co) {
                         val q = ((c * kh + j) * kw + i) * ci
