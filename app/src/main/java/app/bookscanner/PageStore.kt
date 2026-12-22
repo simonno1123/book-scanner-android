@@ -548,7 +548,13 @@ class PageStore(private val dir: File) {
      * 普通拍摄的占位页随后删除；重新处理的原页改为备份，可撤销。
      */
     @Synchronized
-    fun commit(job: CaptureQueue.Job, staged: List<Staged>, snapshot: CaptureSnapshot): List<File>? {
+    fun commit(
+        job: CaptureQueue.Job,
+        staged: List<Staged>,
+        snapshot: CaptureSnapshot,
+        /** 实际使用的处理选项（自动找到书脊时分割位置与任务里的不同），随原图保存。 */
+        used: ProcessOptions = job.options
+    ): List<File>? {
         if (!isCurrent(job)) {
             staged.forEach { discard(it) }
             return null
@@ -585,11 +591,11 @@ class PageStore(private val dir: File) {
         writeGroups(CaptureGroups.record(baseGroups, job.key, ids))
         writeJobs(CaptureQueue.remove(jobs(), listOf(job.file)))
         if (job.reprocess) {
-            carryOriginal(job, processed = true)
+            carryOriginal(job.copy(options = used), processed = true)
         } else {
             // 占位页就是正向原图：留存供确认校正（C-07），缩略图不再需要
             parkedThumb.delete()
-            keepOriginal(job, parked, move = true, processed = true)
+            keepOriginal(job.copy(options = used), parked, move = true, processed = true)
         }
         return files
     }

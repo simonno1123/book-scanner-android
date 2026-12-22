@@ -2,6 +2,7 @@ package app.bookscanner.processing
 
 import android.graphics.Bitmap
 import app.bookscanner.backend.AutoCrop
+import app.bookscanner.backend.BookSpread
 import app.bookscanner.backend.DetectedCrop
 import app.bookscanner.backend.PageBow
 import app.bookscanner.backend.PageDetector
@@ -61,6 +62,27 @@ object PageImaging {
         // V-03：检测到书页后再估计上下边弯曲，裁边时一并展平（没把握时保持直边）
         val found = PageDetector.detect(argb, w, h)?.let { it.copy(frame = PageBow.refine(argb, w, h, it.frame)) }
         return DetectedCrop.accept(found, seamLeft)
+    }
+
+    /** V-20：在整张双页照片上找书脊和整本书。没把握时返回 null，仍按预览分割线拆分。 */
+    internal fun spread(photo: Bitmap): BookSpread.Plan? {
+        val scale = minOf(1.0, 800.0 / maxOf(photo.width, photo.height))
+        val w = (photo.width * scale).roundToInt()
+        val h = (photo.height * scale).roundToInt()
+        if (minOf(w, h) < 64) return null
+        val small = if (scale < 1.0) Bitmap.createScaledBitmap(photo, w, h, true) else photo
+        val argb = try {
+            IntArray(w * h).also { small.getPixels(it, 0, w, 0, 0, w, h) }
+        } finally {
+            if (small !== photo) small.recycle()
+        }
+        val luma = IntArray(w * h) {
+            val p = argb[it]
+            (77 * (p ushr 16 and 255) + 150 * (p ushr 8 and 255) + 29 * (p and 255)) shr 8
+        }
+        val reading = BookSpread.read(luma, w, h)
+        if (reading.spread < BookSpread.MIN_SPREAD || !reading.vertical) return null
+        return BookSpread.plan(reading, PageDetector.detect(argb, w, h))
     }
 
     /** Confirmed or conservatively validated geometry. Null means keep the input for review.

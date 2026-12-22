@@ -68,3 +68,7 @@ app/src/main/java/app/bookscanner/
 - 这是"人工翻页 + 自动拍摄"，不包含机械翻页装置。
 - 不做透视矫正、去弯曲和 OCR；如需可读文字，可把导出的 PDF 交给 WPS、Adobe 等工具做 OCR。
 - 扫描版权书籍请仅用于个人合理使用。
+
+## 第三方模型
+
+书脊识别模型 `book_spread.tflite` 来自 [tvpsoft/book-ml](https://github.com/tvpsoft/book-ml/tree/3f03a4c63034d6fdf6543847c7f7674c9bd9dfdc)（Apache-2.0，许可证随包：`app/src/main/resources/bookml/LICENSE-book-ml.txt`）。模型在手机本地运行，不联网。

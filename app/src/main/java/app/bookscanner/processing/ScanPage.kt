@@ -2,6 +2,7 @@ package app.bookscanner.processing
 
 import android.graphics.Bitmap
 import app.bookscanner.PageCorrections
+import app.bookscanner.backend.BookSpread
 import app.bookscanner.backend.PaperFrame
 import app.bookscanner.backend.PaperIssue
 import app.bookscanner.backend.PaperReport
@@ -17,7 +18,7 @@ internal fun scanQuality(report: PaperReport, autoCrop: Boolean, cropped: Boolea
 }
 
 /** 检测器裁出的页：始终待复核，并保留原有的画质提示。 */
-internal fun detectedQuality(report: PaperReport): PageOutcome {
+internal fun detectedQuality(report: PaperReport, cut: Boolean = false): PageOutcome {
     val extra = report.issues.filter { it != PaperIssue.BOUNDARY }.map {
         when (it) {
             PaperIssue.BLUR -> "疑似模糊"
@@ -26,19 +27,21 @@ internal fun detectedQuality(report: PaperReport): PageOutcome {
             PaperIssue.BOUNDARY -> ""
         }
     }
-    return PageOutcome.Review((listOf("已按检测到的书页裁边，请核对边界") + extra).joinToString("、"))
+    val note = if (cut) listOf("这一页可能没拍全") else emptyList()
+    return PageOutcome.Review((note + "已按检测到的书页裁边，请核对边界" + extra).joinToString("、"))
 }
 
 /** Run quality checks before whitening: synthetic white is not camera glare. */
-internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?): ScannedPage {
+internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?, half: BookSpread.Half? = null): ScannedPage {
     val fallback = PageOutcome.Review("内存不足，已保留未处理整页")
     return try {
         val rt = Runtime.getRuntime()
         val budget = PageCorrections.budget(rt.maxMemory(), rt.totalMemory() - rt.freeMemory())
         if (budget < 1024 * 1024) return ScannedPage(page, fallback)
-        val (report, auto) = PageImaging.analyze(page, options.autoCrop, seamLeft.takeIf { options.autoCrop })
+        // V-20：双页照片已在整张照片上找到整本书时，直接用切到这一半的外框
+        val (report, auto) = PageImaging.analyze(page, options.autoCrop && half == null, seamLeft.takeIf { options.autoCrop })
         // V-01b：现有裁边没把握时再用书页检测器；检测器的裁边一律标待复核，可用原图重新校正
-        val detected = if (options.autoCrop && auto == null) {
+        val detected = if (options.autoCrop && auto == null && half == null) {
             try {
                 PageImaging.detect(page, seamLeft)
             } catch (_: RuntimeException) {
@@ -47,9 +50,10 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?)
                 null
             }
         } else null
-        val frame = auto ?: detected
-        val quality = if (detected != null) detectedQuality(report) else scanQuality(report, options.autoCrop, frame != null)
-        val output = renderScan(page, frame, options.scanMode, budget)
+        val frame = half?.frame ?: auto ?: detected
+        val quality = if (half != null || detected != null) detectedQuality(report, half?.cut == true)
+            else scanQuality(report, options.autoCrop, frame != null)
+        val output = renderScan(page, frame, options.scanMode, budget, finish = half != null || detected != null)
             ?: return ScannedPage(page, fallback)
         ScannedPage(output, quality)
     } catch (_: OutOfMemoryError) {
@@ -62,12 +66,20 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?)
 /** Manual and automatic paths share exactly the same colour processing.
  * Only write to a fresh image. Budget includes tone scratch even on warped pages.
  */
-internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget: Long): Bitmap? {
+internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget: Long, finish: Boolean = false): Bitmap? {
     if (frame == null && mode == ScanMode.ORIGINAL) return page
     val scratch = if (mode == ScanMode.ORIGINAL) 0L else ScanTone.scratch(page.width, page.height)
     val available = budget - scratch
     val target = if (frame != null) {
-        PageImaging.correct(page, frame, available) ?: return null
+        val warped = PageImaging.correct(page, frame, available) ?: return null
+        // V-20：沿文字行展平并裁到纸面。只用于自动裁边；用户手动确认的边界原样执行
+        val done = if (finish) try {
+            PageFinisher.apply(warped)
+        } catch (_: RuntimeException) {
+            null
+        } else null
+        if (done != null) warped.recycle()
+        done ?: warped
     } else {
         if (available < 4L * page.width * page.height) return null
         Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
