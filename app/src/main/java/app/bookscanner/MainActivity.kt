@@ -704,14 +704,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showMoreMenu() {
         val menu = PopupMenu(this, binding.btnMore)
-        val flagged = store.reviewItems().size
-        if (flagged > 0) menu.menu.add(0, 4, -1, "待复核（$flagged 页）")
-        menu.menu.add(0, 1, 0, if (torchOn) "关闭补光" else "打开补光")
-        menu.menu.add(0, 2, 1, "书架")
-        menu.menu.add(0, 3, 2, "扫描设置")
-        menu.menu.add(0, 5, 3, "全书换风格")
-        menu.menu.add(0, 6, 4, "导出诊断日志")
-        menu.menu.add(0, 7, 5, "导入图片 / PDF（可多选）")
+        populateMoreMenu(menu.menu, store.reviewItems().size, torchOn)
         menu.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> toggleTorch()
@@ -1665,4 +1658,14 @@ class MainActivity : AppCompatActivity() {
     private fun toast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
+}
+
+internal fun populateMoreMenu(menu: android.view.Menu, flagged: Int, torchOn: Boolean) {
+    if (flagged > 0) menu.add(0, 4, 0, "待复核（$flagged 页）")
+    menu.add(0, 1, 1, if (torchOn) "关闭补光" else "打开补光")
+    menu.add(0, 2, 2, "书架")
+    menu.add(0, 3, 3, "扫描设置")
+    menu.add(0, 5, 4, "全书换风格")
+    menu.add(0, 6, 5, "导出诊断日志")
+    menu.add(0, 7, 6, "导入图片 / PDF（可多选）")
 }

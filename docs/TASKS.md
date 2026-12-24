@@ -8,7 +8,7 @@
 
 | 编号 | 任务 | 状态 | 备注 |
 |---|---|---|---|
-| SOLO-02 | 独立版扫描、文字处理和导出 | 进行中 | PR #29 · codex/whole-book-scan · 自动判页、批量导入、去笔迹及手指、拉直、离线识别与校对、搜索、朗读、分享及 Word/TXT。详见 README。 |
+| SOLO-02 | 独立版扫描、文字处理和导出 | 进行中 | PR #29 · codex/whole-book-scan · 自动判页、批量导入、去笔迹及手指、拉直、离线识别与校对、搜索、朗读、分享及 Word/TXT。详见 README。修正有待复核页时「更多」菜单负排序值导致的闪退，补充 0、1、多页的 Android 菜单测试。 |
 | BE-01 | SplitPlanner 分页坐标计算与测试 | 完成 | PR #2 · codex/backend-split-planner，单页、偏心分割、逆序及边界测试 |
 | BE-01b | 在 `processing/DefaultPageProcessor` 中改用 SplitPlanner（使用 `options.splitAt`） | 完成 | PR #8 · codex/backend-processor-split · 按当前分割位置和页序裁切，异常比例回退到中线 |
 | BE-02 | 拍摄分组 captureId / revision、每页处理状态与结果通道（queued/processing/ready/review/failed） | 完成 | PR #10 · codex/backend-capture-results · 接口见 OFFLINE_SCAN.md |

@@ -12,6 +12,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BookDeviceTest {
+    @Test fun moreMenuKeepsReviewFirstOnlyWhenNeeded() {
+        val inst = InstrumentationRegistry.getInstrumentation()
+        inst.runOnMainSync {
+            val context = inst.targetContext
+            for (count in listOf(0, 1, 3)) {
+                val menu = android.widget.PopupMenu(context, android.view.View(context)).menu
+                app.bookscanner.populateMoreMenu(menu, count, false)
+                val ids = (0 until menu.size()).map { menu.getItem(it).itemId }
+                val normal = listOf(1, 2, 3, 5, 6, 7)
+                assertEquals(if (count > 0) listOf(4) + normal else normal, ids)
+                if (count > 0) assertEquals("待复核（$count 页）", menu.getItem(0).title.toString())
+            }
+        }
+    }
+
     @Test fun queueOneHundredPagesAndReadBackPdf() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val ctx = inst.targetContext
