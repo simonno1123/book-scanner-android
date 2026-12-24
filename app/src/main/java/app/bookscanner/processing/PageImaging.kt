@@ -81,12 +81,15 @@ object PageImaging {
                 if (small !== photo) small.recycle()
             }
             if (size == 1000) {
-                reading = BookSpread.read(IntArray(w * h) { FingerRemoval.luma(argb[it]) }, w, h)
-                if (reading.spread < BookSpread.MIN_SPREAD || !reading.vertical) return null
+                val luma = IntArray(w * h) { FingerRemoval.luma(argb[it]) }
+                val raw = BookSpread.read(luma, w, h)
+                if (raw.spread < BookSpread.MIN_SPREAD || !raw.vertical) return null
+                reading = if (!BookSpread.doubtful(raw)) raw else
+                    BookSpread.refine(raw, argb, w, h) ?: if (raw.spread < 0.6) return null else raw
             }
             PageDetector.detect(argb, w, h)?.let { found += it }
         }
-        return BookSpread.plan(reading ?: return null, BookSpread.agree(found))
+        return (reading ?: return null).let { BookSpread.plan(it, BookSpread.agree(found, it.outline)) }
     }
 
     /**

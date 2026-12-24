@@ -142,11 +142,12 @@ object PageFinish {
 
     /**
      * 印刷文字所占的区域（包括页码、短标题），用来保证清理页边时不伤到字。
+     * [dark] 越小越灵敏：提白时用较小的值，宁可多认，也不能把淡字当成空白抹掉。
      * 返回分析图 [aw]×[ah] 上每个像素所属文字块的编号（从 1 起），0 表示不是文字。
      */
-    fun print(luma: IntArray, w: Int, h: Int, aw: Int, ah: Int): IntArray {
+    fun print(luma: IntArray, w: Int, h: Int, aw: Int, ah: Int, dark: Int = 14): IntArray {
         val glyph = BooleanArray(w * h)
-        components(inkMask(luma, w, h, 20, 14), w, h) { pixels, n, _, _, cw, ch ->
+        components(inkMask(luma, w, h, 20, dark), w, h) { pixels, n, _, _, cw, ch ->
             if (ch < h * 0.028 && cw < h * 0.05 && n > 6) for (i in 0 until n) glyph[pixels[i]] = true
         }
         val gap = max(3, (h * 0.022).toInt())

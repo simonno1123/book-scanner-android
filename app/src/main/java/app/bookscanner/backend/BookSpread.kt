@@ -23,7 +23,7 @@ object BookSpread {
     class Half(val frame: PaperFrame, val cut: Boolean)
 
     private const val SIDE = 256
-    const val MIN_SPREAD = 0.6
+    const val MIN_SPREAD = 0.45
     const val MIN_CONFIDENCE = 0.45
     const val AGREE = 0.06
     /** 四周余量，展平后再精确裁掉。 */
@@ -83,17 +83,95 @@ object BookSpread {
         return Triple(start, at.toIntArray(), f.toFloatArray())
     }
 
-    /** V-22：几种尺寸各检测一次，四角逐个取中间值；只有一次成功时就用那一次。 */
-    fun agree(found: List<PageDetector.Result>): PageDetector.Result? {
+    /**
+     * V-22/23：几种尺寸各检测一次，四角逐个取中间值；某个角有读数与模型外框吻合时，只在吻合的读数里取。
+     * 书旁的白纸、卡片会把其中一两次带偏，模型一般不受影响。
+     */
+    fun agree(found: List<PageDetector.Result>, model: List<PaperPoint>? = null): PageDetector.Result? {
         if (found.size < 3) return found.firstOrNull()
-        fun mid(of: (PageDetector.Result) -> Double) = found.map(of).sorted()[found.size / 2]
-        fun corner(of: (PaperFrame) -> PaperPoint) = PaperPoint(mid { of(it.frame).x }, mid { of(it.frame).y })
+        fun mid(v: List<Double>) = v.sorted()[v.size / 2]
+        fun corner(i: Int, of: (PaperFrame) -> PaperPoint): PaperPoint {
+            val all = found.map { of(it.frame) }
+            val m = model?.get(i)
+            val near = if (m == null) all else
+                all.filter { abs(it.x - m.x) < 0.045 && abs(it.y - m.y) < 0.045 }.ifEmpty { all }
+            return PaperPoint(mid(near.map { it.x }), mid(near.map { it.y }))
+        }
         return try {
-            PageDetector.Result(PaperFrame(corner { it.tl }, corner { it.tr }, corner { it.br }, corner { it.bl }), mid { it.confidence })
+            PageDetector.Result(
+                PaperFrame(corner(0) { it.tl }, corner(1) { it.tr }, corner(2) { it.br }, corner(3) { it.bl }),
+                mid(found.map { it.confidence })
+            )
         } catch (_: IllegalArgumentException) {
             found.first()
         }
     }
+
+    /**
+     * V-23：手指或衣服挡住书脊下端时，模型会把下端看偏。在它附近找一条贯穿上下、不穿过文字的明暗分界线，
+     * 找到就换用。上端实测一直可靠，只允许小幅移动。找不到时返回 null。
+     */
+    fun refine(r: Reading, argb: IntArray, w: Int, h: Int): Reading? {
+        val luma = IntArray(w * h) { FingerRemoval.luma(argb[it]) }
+        // 两页受光方向不同，亮度相近时冷暖也常有差别
+        val warm = IntArray(w * h) { (argb[it] ushr 16 and 255) - (argb[it] and 255) }
+        val y0 = ((r.top.y + 0.015) * h).toInt()
+        val y1 = ((r.bottom.y - 0.03) * h).toInt()
+        if (y1 - y0 < 100 || y0 < 8 || y1 > h - 8) return null
+        val rows = (y0..y1 step 6).toList()
+        val from = max(8, ((r.top.x - 0.13) * w).toInt())
+        val to = min(w - 9, ((r.top.x + 0.13) * w).toInt())
+        if (to - from < 40) return null
+        // 只看字大小的笔画，左右各让开约 1%：否则会把正文的边缘当成分界线。书脊本身的细长暗线不算字
+        var ink = BooleanArray(w * h)
+        PageFinish.components(PageFinish.inkMask(luma, w, h, 10, 7), w, h) { pixels, n, _, _, cw, ch ->
+            if (ch < h * 0.02 && cw < w * 0.05 && n >= 6) for (i in 0 until n) ink[pixels[i]] = true
+        }
+        ink = PageFinish.window(ink, w, h, w / 50, true, true)
+        ink = PageFinish.window(ink, w, h, 7, false, true)
+        val power = Array(rows.size) { DoubleArray(to - from + 1) }
+        val print = Array(rows.size) { BooleanArray(to - from + 1) }
+        rows.forEachIndexed { i, y ->
+            for (x in from..to) {
+                fun mean(cx: Int, of: IntArray = luma): Double {
+                    var s = 0
+                    for (b in -5..5) s += of[(y + b) * w + cx]
+                    return s / 11.0
+                }
+                val a = mean(x - 4)
+                val b = mean(x + 4)
+                power[i][x - from] = min(0.12, max(max(abs(a - b), abs(mean(x - 4, warm) - mean(x + 4, warm))), 1.5 * max(0.0, min(a, b) - mean(x))) / max(60.0, max(a, b)))
+                print[i][x - from] = ink[y * w + x]
+            }
+        }
+        var best = 0.0
+        var line = 0 to 0
+        val centre = (r.top.x * w).toInt()
+        val drift = (0.05 * w).toInt()
+        val slope = (0.05 * w).toInt()
+        for (a in max(from, centre - drift)..min(to, centre + drift)) for (b in max(from, a - slope)..min(to, a + slope)) {
+            var s = 0.0
+            var crossed = 0
+            for (i in rows.indices) {
+                val x = a + (b - a) * i / (rows.size - 1) - from
+                s += power[i][x]
+                if (print[i][x]) crossed++
+            }
+            if (crossed > rows.size * 0.2) continue
+            // 同样清楚时取离模型上端近的
+            val score = s / rows.size - 0.02 * abs(a - centre) / drift
+            if (score > best) {
+                best = score
+                line = a to b
+            }
+        }
+        if (best < 0.02) return null
+        val (a, b) = line
+        return Reading(r.spread, r.vertical, r.outline, PaperPoint(a.toDouble() / w, r.top.y), PaperPoint(b.toDouble() / w, r.bottom.y))
+    }
+
+    /** 模型给出的书脊明显倾斜，或把握不大：需要用 [refine] 复核。 */
+    fun doubtful(r: Reading) = r.spread < 0.6 || abs(r.top.x - r.bottom.x) > 0.03
 
     fun plan(reading: Reading, found: PageDetector.Result?): Plan? {
         if (reading.spread < MIN_SPREAD || !reading.vertical) return null

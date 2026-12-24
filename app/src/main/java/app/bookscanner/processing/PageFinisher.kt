@@ -14,26 +14,29 @@ import kotlin.math.roundToInt
 /** V-20/21：展平、裁齐页边、去掉按书的手指和页边杂物的图片读写部分。后台线程调用。 */
 internal object PageFinisher {
     private const val STRIP = 32
+    /** 偏淡文字超过这个比例就提示核对。 */
+    private const val FAINT = 0.12
 
     /**
      * 返回处理好的页：可能是新图（[page] 已回收），也可能就是 [page]。
      * 哪一步没把握或内存不足就跳过哪一步，不会因此丢页。[page] 须可写。
      */
-    fun apply(page: Bitmap, side: PageFinish.Side, whiten: Boolean): Bitmap {
+    fun apply(page: Bitmap, side: PageFinish.Side, whiten: Boolean, onFaint: () -> Unit = {}): Bitmap {
         val flat = attempt { flatten(page, side) }
         val out = flat ?: page
         if (flat != null) page.recycle()
         attempt { clean(out) { argb, w, h, print -> FingerRemoval.detect(argb, w, h, print) } }
         // 只有裁齐过的页，页边的杂色才能确定不是版面内容
         if (flat != null) attempt { clean(out) { argb, w, h, print -> BorderTidy.detect(argb, w, h, print) } }
-        if (flat != null && whiten) attempt { even(out) }
+        if (flat != null && whiten) attempt { if (even(out) > FAINT) onFaint() }
         return out
     }
 
     /** V-22：去掉底色偏色，以及页边由手指、书脊和书页起伏造成的阴影。 */
-    private fun even(page: Bitmap) {
-        val (view, print) = look(page)
-        val light = PageLight.estimate(view.argb, view.w, view.h, print) ?: return
+    private fun even(page: Bitmap): Double {
+        val (view, print) = look(page, 7)
+        val light = PageLight.estimate(view.argb, view.w, view.h, print, view.luma, view.lw, view.lh,
+            PageFinish.print(view.luma, view.lw, view.lh, view.w, view.h)) ?: return 0.0
         val w = page.width
         sharpen(page)
         val rows = IntArray(w * STRIP)
@@ -45,6 +48,7 @@ internal object PageFinisher {
             page.setPixels(rows, 0, w, 0, y, w, n)
             y += n
         }
+        return light.faint
     }
 
     private inline fun <T> attempt(step: () -> T): T? = try {
@@ -99,10 +103,14 @@ internal object PageFinisher {
         }
     }
 
-    private class View(val argb: IntArray, val w: Int, val h: Int)
+    private class View(
+        val argb: IntArray, val w: Int, val h: Int,
+        /** 较大的灰度图：细字缩得太小会显得比实际淡。 */
+        val luma: IntArray, val lw: Int, val lh: Int
+    )
 
     /** 分析用小图，以及同样大小的文字区域图。 */
-    private fun look(page: Bitmap): Pair<View, IntArray> {
+    private fun look(page: Bitmap, dark: Int = 14): Pair<View, IntArray> {
         val small = scaled(page)
         val sw = small.width
         val sh = small.height
@@ -118,7 +126,7 @@ internal object PageFinisher {
             if (small !== page) small.recycle()
         }
         for (i in argb.indices) argb[i] = FingerRemoval.luma(argb[i])
-        return View(view, aw, ah) to PageFinish.print(argb, sw, sh, aw, ah)
+        return View(view, aw, ah, argb, sw, sh) to PageFinish.print(argb, sw, sh, aw, ah, dark)
     }
 
     private fun clean(page: Bitmap, detect: (IntArray, Int, Int, IntArray) -> FingerRemoval.Result?) {
