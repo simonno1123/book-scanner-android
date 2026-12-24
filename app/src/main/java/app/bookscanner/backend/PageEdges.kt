@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
  */
 object PageEdges {
     private const val H = 1000
-    private const val INSET = 0.006
+    private const val INSET = 0.009
 
     /** [flip] 为右页（外缘在右）。outer = 上端、下端位置与中部弯曲；top、bottom 为二次曲线系数（常数项在前）。 */
     class Shape internal constructor(

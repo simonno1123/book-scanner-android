@@ -66,8 +66,39 @@ class BookSpreadTest {
 
     @Test fun uncertainOrSidewaysBooksAreLeftToThePreviewLine() {
         val v = doubleArrayOf(.2, .3, .8, .3, .8, .7, .2, .7, .5, .3, .5, .7)
-        assertNull(BookSpread.plan(reading(.5, true, *v), null))
+        assertNull(BookSpread.plan(reading(.4, true, *v), null))
         assertNull(BookSpread.plan(reading(.95, false, *v), null))
         assertNotNull(BookSpread.plan(reading(.95, true, *v), null)!!.book)
+    }
+
+    /** V-23：手指挡住书脊下端时模型会看偏；两页亮度相同、只有冷暖差别也要找得到。 */
+    @Test fun spineIsCorrectedFromThePhotoAndKeepsClearOfText() {
+        val w = 750
+        val h = 1000
+        val a = IntArray(w * h) { i ->
+            val x = i % w
+            val y = i / w
+            val text = y in 300 until 700 && y % 18 < 9 && x % 9 < 4 && (x in 200 until 440 || x in 540 until 700)
+            when {
+                text -> 0xff606060.toInt()
+                x < 487 -> 0xffc8ccd0.toInt()
+                else -> 0xffd2ccc0.toInt()
+            }
+        }
+        val skewed = reading(.75, true, .2, .28, .9, .28, .9, .72, .2, .72, .652, .28, .58, .72)
+        assertTrue(BookSpread.doubtful(skewed))
+        val fixed = BookSpread.refine(skewed, a, w, h)!!
+        assertEquals(487.0 / w, fixed.top.x, .01)
+        assertEquals(487.0 / w, fixed.bottom.x, .01)
+        assertNull(BookSpread.refine(skewed, IntArray(w * h) { -1 }, w, h))
+    }
+
+    /** 书旁的白纸把两次检测带偏时，采用与模型吻合的那一次。 */
+    @Test fun outlineVotePrefersReadingsThatMatchTheModel() {
+        val good = found(.8, .308, .267, 1.0, .283, 1.0, .784, .276, .747)
+        val bad = found(.6, .316, .256, 1.0, .284, 1.0, .786, .216, .736)
+        val model = listOf(p(.305, .297), p(.66, .364), p(.74, .717), p(.280, .736))
+        assertEquals(.276, BookSpread.agree(listOf(bad, good, bad), model)!!.frame.bl.x, 1e-9)
+        assertEquals(.216, BookSpread.agree(listOf(bad, good, bad))!!.frame.bl.x, 1e-9)
     }
 }

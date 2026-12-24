@@ -586,15 +586,16 @@ class MainActivity : AppCompatActivity() {
     private fun showMoreMenu() {
         val menu = PopupMenu(this, binding.btnMore)
         val flagged = store.reviewItems().size
-        if (flagged > 0) menu.menu.add(0, 4, -1, "待复核（$flagged 页）")
-        menu.menu.add(0, 1, 0, if (torchOn) "关闭补光" else "打开补光")
+        // 第三个参数（排序）必须 ≥ 0：负数会让系统抛异常，点「更多」即闪退（V-23）
+        if (flagged > 0) menu.menu.add(0, 4, 0, "待复核（$flagged 页）")
+        menu.menu.add(0, 1, 1, if (torchOn) "关闭补光" else "打开补光")
         menu.menu.add(0, 2, 1, "书架")
         menu.menu.add(0, 3, 2, "扫描设置")
         menu.menu.add(0, 5, 3, "全书换风格")
         menu.menu.add(0, 7, 4, "识别全书文字（离线）")
         menu.menu.add(0, 8, 4, "搜索文字（全部书）")
         menu.menu.add(0, 11, 2, "导入相册图片或 PDF")
-        if (readAloud.speaking) menu.menu.add(0, 9, -2, "停止朗读")
+        if (readAloud.speaking) menu.menu.add(0, 9, 0, "停止朗读")
         else menu.menu.add(0, 10, 4, "朗读本书（从第 1 页）")
         menu.menu.add(0, 6, 5, "导出诊断日志")
         menu.setOnMenuItemClickListener { item ->

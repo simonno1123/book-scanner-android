@@ -18,8 +18,27 @@ internal fun scanQuality(report: PaperReport, autoCrop: Boolean, cropped: Boolea
     return initial
 }
 
+/**
+ * V-23：书脊和整本外框互相印证过的双页，只在没拍全、模糊或反光时才标待复核。
+ * 「遮挡」是在裁边前的半张照片上量的，书外的手和衣服也会触发，这里不采用。
+ */
+internal fun spreadQuality(report: PaperReport, cut: Boolean): PageOutcome {
+    val notes = ArrayList<String>()
+    if (cut) notes += "这一页可能没拍全"
+    if (PaperIssue.BLUR in report.issues) notes += "疑似模糊"
+    if (PaperIssue.GLARE in report.issues) notes += "疑似反光"
+    return if (notes.isEmpty()) PageOutcome.Ready else PageOutcome.Review(notes.joinToString("、"))
+}
+
+/** V-23：原图里就很淡的字，加深后仍可能缺笔画。宁可提示核对，不悄悄放过。 */
+internal fun withNote(quality: PageOutcome, note: String): PageOutcome = when (quality) {
+    PageOutcome.Ready -> PageOutcome.Review(note)
+    is PageOutcome.Review -> PageOutcome.Review(quality.reason + "、" + note)
+    is PageOutcome.Failed -> quality
+}
+
 /** 检测器裁出的页：始终待复核，并保留原有的画质提示。 */
-internal fun detectedQuality(report: PaperReport, cut: Boolean = false): PageOutcome {
+internal fun detectedQuality(report: PaperReport): PageOutcome {
     val extra = report.issues.filter { it != PaperIssue.BOUNDARY }.map {
         when (it) {
             PaperIssue.BLUR -> "疑似模糊"
@@ -28,8 +47,7 @@ internal fun detectedQuality(report: PaperReport, cut: Boolean = false): PageOut
             PaperIssue.BOUNDARY -> ""
         }
     }
-    val note = if (cut) listOf("这一页可能没拍全") else emptyList()
-    return PageOutcome.Review((note + "已按检测到的书页裁边，请核对边界" + extra).joinToString("、"))
+    return PageOutcome.Review((listOf("已按检测到的书页裁边，请核对边界") + extra).joinToString("、"))
 }
 
 /** Run quality checks before whitening: synthetic white is not camera glare. */
@@ -58,15 +76,17 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?,
             }
         } else null
         val frame = half?.frame ?: auto ?: detected
-        val quality = if (half != null || detected != null) detectedQuality(report, half?.cut == true)
+        val quality = if (half != null) spreadQuality(report, half.cut)
+            else if (detected != null) detectedQuality(report)
             else scanQuality(report, options.autoCrop, frame != null)
+        var faint = false
         val output = renderScan(page, frame, options.scanMode, budget, finish = if (half == null && detected == null) null else when (seamLeft) {
             null -> PageFinish.Side.SINGLE
             true -> PageFinish.Side.RIGHT_PAGE
             false -> PageFinish.Side.LEFT_PAGE
-        })
+        }, onFaint = { faint = true })
             ?: return ScannedPage(page, fallback)
-        ScannedPage(output, quality)
+        ScannedPage(output, if (faint) withNote(quality, "部分字迹偏淡，请对照原图") else quality)
     } catch (_: OutOfMemoryError) {
         ScannedPage(page, fallback)
     } catch (_: RuntimeException) {
@@ -77,14 +97,15 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?,
 /** Manual and automatic paths share exactly the same colour processing.
  * Only write to a fresh image. Budget includes tone scratch even on warped pages.
  */
-internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget: Long, finish: PageFinish.Side? = null): Bitmap? {
+internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget: Long, finish: PageFinish.Side? = null,
+                        onFaint: () -> Unit = {}): Bitmap? {
     if (frame == null && mode == ScanMode.ORIGINAL) return page
     val scratch = if (mode == ScanMode.ORIGINAL) 0L else ScanTone.scratch(page.width, page.height)
     val available = budget - scratch
     val target = if (frame != null) {
         val warped = PageImaging.correct(page, frame, available, enlarge = finish != null) ?: return null
         // V-20/21：沿文字行展平、裁齐页边、去掉按书的手指。只用于自动裁边；用户手动确认的边界原样执行
-        if (finish != null) PageFinisher.apply(warped, finish, mode != ScanMode.ORIGINAL) else warped
+        if (finish != null) PageFinisher.apply(warped, finish, mode != ScanMode.ORIGINAL, onFaint) else warped
     } else {
         if (available < 4L * page.width * page.height) return null
         Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)
