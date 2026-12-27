@@ -105,4 +105,20 @@ class PageEdgesTest {
         assertNull(BorderTidy.detect(picture, sw, sh, print(picture)))
         assertNull(BorderTidy.detect(textPage { _, _ -> null }, sw, sh, print(textPage { _, _ -> null })))
     }
+
+    /** V-24：书脊处的书签带、页边细线去掉；没拍全的一侧原样保留。 */
+    @Test fun ribbonAndEdgeLinesGoButTheCutSideStays() {
+        val silk = 0xffd08a40.toInt()
+        val a = textPage { x, _ -> if (x < sw * 0.03) silk else if (x >= sw - 2) dark else null }
+        val left = FingerRemoval.Side.LEFT
+        val out = a.clone()
+        BorderTidy.detect(a, sw, sh, print(a), left)!!.fillAll(out, sw, sh)
+        assertTrue(out.none { it == silk })
+        assertTrue((0 until sh).none { out[it * sw + sw - 1] == dark })
+
+        val cut = a.clone()
+        BorderTidy.detect(a, sw, sh, print(a), left, cut = true)!!.fillAll(cut, sw, sh)
+        assertTrue(cut.none { it == silk })
+        for (y in 0 until sh) assertEquals(a[y * sw + sw - 1], cut[y * sw + sw - 1])
+    }
 }

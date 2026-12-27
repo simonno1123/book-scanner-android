@@ -10,6 +10,7 @@ import app.bookscanner.backend.PageDetector
 import app.bookscanner.backend.PaperAnalysis
 import app.bookscanner.backend.PaperFrame
 import app.bookscanner.backend.PaperIssue
+import app.bookscanner.backend.PaperPoint
 import app.bookscanner.backend.PaperReport
 import app.bookscanner.backend.PaperWarp
 import kotlin.math.roundToInt
@@ -70,6 +71,7 @@ object PageImaging {
         val sizes = intArrayOf(1000, 800, 640)
         val found = ArrayList<PageDetector.Result>()
         var reading: BookSpread.Reading? = null
+        var paper: ((Int, PaperPoint) -> Boolean)? = null
         for (size in sizes) {
             val small = shrink(photo, size)
             val w = small.width
@@ -82,14 +84,15 @@ object PageImaging {
             }
             if (size == 1000) {
                 val luma = IntArray(w * h) { FingerRemoval.luma(argb[it]) }
-                val raw = BookSpread.read(luma, w, h)
+                val raw = BookSpread.locate(luma, w, h)
                 if (raw.spread < BookSpread.MIN_SPREAD || !raw.vertical) return null
                 reading = if (!BookSpread.doubtful(raw)) raw else
                     BookSpread.refine(raw, argb, w, h) ?: if (raw.spread < 0.6) return null else raw
             }
             PageDetector.detect(argb, w, h)?.let { found += it }
+            if (size == 1000) paper = BookSpread.paper(argb, w, h, requireNotNull(reading))
         }
-        return (reading ?: return null).let { BookSpread.plan(it, BookSpread.agree(found, it.outline)) }
+        return (reading ?: return null).let { BookSpread.plan(it, BookSpread.agree(found, it, paper)) }
     }
 
     /**

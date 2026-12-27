@@ -1,22 +1,22 @@
 package app.bookscanner
 
 import androidx.camera.core.ImageProxy
-import app.bookscanner.backend.PageDetector
+import app.bookscanner.backend.LivePages
 import app.bookscanner.ui.FrameTracker
 import app.bookscanner.ui.PreviewSampler
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * 拍摄预览实时找书页（V-01c）。在相机分析线程上每隔 [intervalMillis] 取一帧缩小成正向小图，
- * 交给 [worker] 线程用 [PageDetector] 检测（上一次没算完就跳过，不拖慢翻页检测）。
- * 结果经 [FrameTracker] 平滑后回调：角点（正向画面归一化坐标）或 null，以及该帧的正向宽高比。
+ * 拍摄预览实时找书页（V-01c）。在相机分析线程上每隔 [INTERVAL_MS] 取一帧缩小成正向小图，
+ * 交给 [worker] 线程用 [LivePages] 识别书脊和左右两页（V-24，与成品处理同一套方法；上一次没算完就跳过，不拖慢翻页检测）。
+ * 结果经 [FrameTracker] 平滑后回调：识别结果（正向画面归一化坐标）或 null，以及该帧的正向宽高比。
  *
  * 只作预览提示，不参与拍摄和处理，成品不受影响。
  */
 class PreviewPageFinder(
     private val worker: ExecutorService,
-    private val onFrame: (corners: DoubleArray?, uprightAspect: Float) -> Unit
+    private val onFrame: (found: LivePages.Found?, uprightAspect: Float) -> Unit
 ) {
     @Volatile var enabled = true
         set(v) {
@@ -25,6 +25,13 @@ class PreviewPageFinder(
                 synchronized(tracker) { tracker.reset() }
                 onFrame(null, 0f)
             }
+        }
+
+    /** 双页模式且按检测到的书脊分页时为 true。 */
+    @Volatile var double = false
+        set(v) {
+            if (field != v) synchronized(tracker) { tracker.reset() }
+            field = v
         }
 
     private val busy = AtomicBoolean(false)
@@ -47,15 +54,16 @@ class PreviewPageFinder(
         try {
             worker.execute {
                 try {
+                    val two = double
                     val r = try {
-                        PageDetector.detect(argb, w, h, DETECT_SIZE)
+                        LivePages.find(argb, w, h, two)
                     } catch (e: Exception) {
                         null
+                    } catch (e: OutOfMemoryError) {
+                        null
                     }
-                    val corners = r?.frame?.let {
-                        doubleArrayOf(it.tl.x, it.tl.y, it.tr.x, it.tr.y, it.br.x, it.br.y, it.bl.x, it.bl.y)
-                    }
-                    val shown = synchronized(tracker) { tracker.update(corners) }
+                    if (two != double) return@execute
+                    val shown = synchronized(tracker) { tracker.update(r?.let(LivePages::pack)) }?.let(LivePages::unpack)
                     if (enabled) onFrame(shown, w.toFloat() / h)
                 } finally {
                     busy.set(false)
@@ -96,9 +104,8 @@ class PreviewPageFinder(
     }
 
     companion object {
-        const val INTERVAL_MS = 300L
-        /** 取样长边：比检测尺寸大一倍，由检测器再平均缩小，减少文字造成的噪点。 */
-        const val SAMPLE_EDGE = 480
-        const val DETECT_SIZE = 240
+        const val INTERVAL_MS = 400L
+        /** 取样长边：相机分析画面通常就是 640×480，不再缩小。 */
+        const val SAMPLE_EDGE = 640
     }
 }

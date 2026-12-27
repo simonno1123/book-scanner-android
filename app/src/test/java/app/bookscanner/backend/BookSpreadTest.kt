@@ -2,6 +2,8 @@ package app.bookscanner.backend
 
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.exp
 
 class BookSpreadTest {
     private fun p(x: Double, y: Double) = PaperPoint(x, y)
@@ -97,8 +99,71 @@ class BookSpreadTest {
     @Test fun outlineVotePrefersReadingsThatMatchTheModel() {
         val good = found(.8, .308, .267, 1.0, .283, 1.0, .784, .276, .747)
         val bad = found(.6, .316, .256, 1.0, .284, 1.0, .786, .216, .736)
-        val model = listOf(p(.305, .297), p(.66, .364), p(.74, .717), p(.280, .736))
+        val model = reading(.75, true, .305, .297, .66, .364, .74, .717, .280, .736, .737, .287, .66, .715)
         assertEquals(.276, BookSpread.agree(listOf(bad, good, bad), model)!!.frame.bl.x, 1e-9)
         assertEquals(.216, BookSpread.agree(listOf(bad, good, bad))!!.frame.bl.x, 1e-9)
+    }
+
+    /** V-24：模型有把握时，检测全被白卡片带偏也用模型的角；但中间仍是纸（模型被手指误导）时用检测的。 */
+    @Test fun sureModelReplacesCornersPulledAwayByACard() {
+        val bad = found(.6, .306, .295, .99, .284, .99, .75, .216, .736)
+        val model = reading(.98, true, .305, .297, .99, .285, .99, .75, .280, .738, .7, .29, .7, .745)
+        assertEquals(.280, BookSpread.agree(listOf(bad), model)!!.frame.bl.x, 1e-9)
+        assertEquals(.216, BookSpread.agree(listOf(bad, bad, bad), model, { _, _ -> true })!!.frame.bl.x, 1e-9)
+    }
+
+    /** V-24：预览与成品同一套识别：找到书脊，弯曲的上边逐点贴合。 */
+    @Test fun livePagesFollowCurvedEdgesAndSurvivePacking() {
+        val w = 480
+        val h = 640
+        fun top(x: Int): Double {
+            val t = if (x < 240) (x - 72) / 168.0 else (408 - x) / 168.0
+            return 160 - 22 * 4 * t * (1 - t)
+        }
+        val a = IntArray(w * h) {
+            val x = it % w
+            val y = it / w
+            when {
+                x !in 72 until 408 || y < top(x) || y >= 480 -> 0xff5a3a20.toInt()
+                abs(x - 240) < 4 -> 0xff8c8880.toInt()
+                y in 200 until 440 && y % 14 < 5 && x % 9 < 6 && (x in 95 until 215 || x in 265 until 385) -> 0xff303030.toInt()
+                else -> 0xffe4e0d8.toInt()
+            }
+        }
+        val f = LivePages.find(a, w, h, true)!!
+        assertNotNull(f.spine)
+        assertEquals(.5, f.spine!![0], .02)
+        assertFalse(f.cut)
+        for (i in listOf(6, 10, 22, 26)) {
+            val x = f.top[2 * i] * w
+            assertEquals(top(x.toInt()) / h, f.top[2 * i + 1], .01)
+        }
+        val back = LivePages.unpack(LivePages.pack(f))
+        assertArrayEquals(f.spine, back.spine, 0.0)
+        assertArrayEquals(f.bottom, back.bottom, 0.0)
+        assertNull(LivePages.find(IntArray(w * h) { 0xff5a3a20.toInt() }, w, h, true))
+    }
+
+    /** V-24：书的一侧伸出照片，也能找到书脊，外框切到照片边缘。 */
+    @Test fun findsSpineWhenOneSideLeavesThePhoto() {
+        val w = 480
+        val h = 640
+        val luma = IntArray(w * h) {
+            val x = it % w
+            val y = it / w
+            val d = abs(x - 350)
+            when {
+                x < 60 || y !in 150 until 490 -> 60
+                d < 3 -> 120
+                y in 190 until 450 && y % 14 < 5 && x % 9 < 6 && (x in 85 until 325 || x >= 375) -> 45
+                else -> 222 - (80 * exp(-d / 18.0)).toInt()
+            }
+        }
+        val plain = BookSpread.read(luma, w, h)
+        val r = BookSpread.locate(luma, w, h)
+        assertTrue(plain.spread < BookSpread.MIN_SPREAD && r.spread > 0.6)
+        assertEquals(350.0 / w, r.top.x, .01)
+        assertEquals(350.0 / w, r.bottom.x, .01)
+        for (p in r.outline) assertTrue(p.x in 0.0..1.0 && p.y in 0.0..1.0)
     }
 }

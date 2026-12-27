@@ -21,15 +21,21 @@ internal object PageFinisher {
      * 返回处理好的页：可能是新图（[page] 已回收），也可能就是 [page]。
      * 哪一步没把握或内存不足就跳过哪一步，不会因此丢页。[page] 须可写。
      */
-    fun apply(page: Bitmap, side: PageFinish.Side, whiten: Boolean, onFaint: () -> Unit = {}): Bitmap {
+    fun apply(page: Bitmap, side: PageFinish.Side, whiten: Boolean, cut: Boolean = false, onFaint: () -> Unit = {}): Bitmap {
         val flat = attempt { flatten(page, side) }
         val out = flat ?: page
         if (flat != null) page.recycle()
         attempt { clean(out) { argb, w, h, print -> FingerRemoval.detect(argb, w, h, print) } }
         // 只有裁齐过的页，页边的杂色才能确定不是版面内容
-        if (flat != null) attempt { clean(out) { argb, w, h, print -> BorderTidy.detect(argb, w, h, print) } }
+        if (flat != null) attempt { clean(out) { argb, w, h, print -> BorderTidy.detect(argb, w, h, print, inner(side), cut) } }
         if (flat != null && whiten) attempt { if (even(out) > FAINT) onFaint() }
         return out
+    }
+
+    private fun inner(side: PageFinish.Side) = when (side) {
+        PageFinish.Side.LEFT_PAGE -> FingerRemoval.Side.RIGHT
+        PageFinish.Side.RIGHT_PAGE -> FingerRemoval.Side.LEFT
+        else -> null
     }
 
     /** V-22：去掉底色偏色，以及页边由手指、书脊和书页起伏造成的阴影。 */

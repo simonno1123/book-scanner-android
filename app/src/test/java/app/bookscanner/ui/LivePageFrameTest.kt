@@ -91,6 +91,17 @@ class LivePageFrameTest {
         assertTrue(shown[0] > 0.35 && shown[0] < 0.37)
     }
 
+    /** V-24：书脊偶尔一帧没找到不闪；连续没找到才撤掉。 */
+    @Test fun trackerKeepsTheSpineThroughOneMiss() {
+        val t = FrameTracker()
+        val spine = quad() + doubleArrayOf(0.5, 0.2, 0.5, 0.8)
+        t.update(spine)
+        assertEquals(12, t.update(spine)!!.size)
+        assertEquals(12, t.update(quad())!!.size)
+        assertEquals(8, t.update(quad())!!.size)
+        assertEquals(12, t.update(spine)!!.size)
+    }
+
     @Test fun uprightPointsMapThroughFillCentre() {
         // 竖屏 1080x2400，正向 3:4：显示 1800x2400，左右各裁 360
         val g = PreviewGeometry(1080f, 2400f, 3f / 4f, 90)

@@ -35,6 +35,51 @@ object BookSpread {
         TinyLite(stream.use { it.readBytes() })
     }
 
+    /** 书伸出照片时，那一侧镜像补出的宽度。 */
+    private const val EXTEND = 0.4
+    const val SURE = 0.9
+
+    /**
+     * V-24：书的一侧伸出照片时，模型常把外框和书脊都看错。把那一侧镜像补出一截，让书显得完整，
+     * 模型就能认出来。整本书都在照片里且结果自洽时只运行一次。外框超出照片的部分沿照片边缘切掉。
+     */
+    fun locate(luma: IntArray, w: Int, h: Int): Reading {
+        val plain = read(luma, w, h)
+        if (plain.spread >= SURE && sound(plain)) return plain
+        val all = arrayListOf(plain)
+        val extra = (EXTEND * w).toInt()
+        if (extra in 1 until w - 1) for (left in listOf(true, false)) {
+            val wide = w + extra
+            val shift = if (left) -extra else 0
+            val r = read(IntArray(wide * h) {
+                val x = it % wide + shift
+                luma[it / wide * w + if (x < 0) -x else if (x >= w) 2 * w - 2 - x else x]
+            }, wide, h)
+            fun back(p: PaperPoint) = PaperPoint((p.x * wide + shift) / w, p.y)
+            all += Reading(r.spread, r.vertical, r.outline.map(::back), back(r.top), back(r.bottom))
+        }
+        val best = all.filter { sound(it) }.maxByOrNull { it.spread } ?: return plain
+        return Reading(best.spread, best.vertical, clip(best.outline), best.top, best.bottom)
+    }
+
+    /** 书脊基本竖直、在照片内，两端都落在外框的上下边上，两侧都有页面。 */
+    private fun sound(r: Reading): Boolean {
+        val (tl, tr, br, bl) = r.outline
+        val s = r.top
+        val e = r.bottom
+        return r.vertical && s.x in 0.05..0.95 && e.x in 0.05..0.95 && abs(s.x - e.x) <= 0.06 && e.y - s.y >= 0.15 &&
+            max(tl.x, bl.x) < min(s.x, e.x) - 0.08 && min(tr.x, br.x) > max(s.x, e.x) + 0.08 &&
+            abs(yAt(tl, tr, s.x) - s.y) <= 0.03 && abs(yAt(bl, br, e.x) - e.y) <= 0.03
+    }
+
+    private fun clip(o: List<PaperPoint>): List<PaperPoint> {
+        val (tl, tr, br, bl) = o
+        fun cut(p: PaperPoint, a: PaperPoint, b: PaperPoint) = p.x.coerceIn(0.0, 1.0).let {
+            PaperPoint(it, (if (it == p.x) p.y else yAt(a, b, it)).coerceIn(0.0, 1.0))
+        }
+        return listOf(cut(tl, tl, tr), cut(tr, tl, tr), cut(br, bl, br), cut(bl, bl, br))
+    }
+
     /** [luma] 为正向灰度图（0–255）。 */
     fun read(luma: IntArray, w: Int, h: Int): Reading {
         val out = synchronized(this) { model.run(stretch(luma, w, h)) }
@@ -87,14 +132,24 @@ object BookSpread {
      * V-22/23：几种尺寸各检测一次，四角逐个取中间值；某个角有读数与模型外框吻合时，只在吻合的读数里取。
      * 书旁的白纸、卡片会把其中一两次带偏，模型一般不受影响。
      */
-    fun agree(found: List<PageDetector.Result>, model: List<PaperPoint>? = null): PageDetector.Result? {
-        if (found.size < 3) return found.firstOrNull()
+    fun agree(found: List<PageDetector.Result>, reading: Reading? = null, paper: ((Int, PaperPoint) -> Boolean)? = null,
+              near: Double = 0.045): PageDetector.Result? {
+        val model = reading?.outline
+        // V-24：模型有把握且自洽时，检测结果都离得远的角用模型的（白卡片、纸巾常把检测带偏）
+        val sure = reading != null && reading.spread >= SURE && sound(reading)
+        if (found.isEmpty() || found.size < 3 && !sure) return found.firstOrNull()
+        val slack = if (sure) near else 0.045
         fun mid(v: List<Double>) = v.sorted()[v.size / 2]
         fun corner(i: Int, of: (PaperFrame) -> PaperPoint): PaperPoint {
             val all = found.map { of(it.frame) }
             val m = model?.get(i)
             val near = if (m == null) all else
-                all.filter { abs(it.x - m.x) < 0.045 && abs(it.y - m.y) < 0.045 }.ifEmpty { all }
+                all.filter { abs(it.x - m.x) < slack && abs(it.y - m.y) < slack }.ifEmpty {
+                    // 检测的角更靠外，而中间那段仍是纸：是模型收得太紧（多半被手指挡住）
+                    val far = PaperPoint(mid(all.map { it.x }), mid(all.map { it.y }))
+                    val outer = if (i == 0 || i == 3) far.x < m.x else far.x > m.x
+                    if (sure && !(outer && paper != null && paper(i, far))) listOf(m) else all
+                }
             return PaperPoint(mid(near.map { it.x }), mid(near.map { it.y }))
         }
         return try {
@@ -104,6 +159,32 @@ object BookSpread {
             )
         } catch (_: IllegalArgumentException) {
             found.first()
+        }
+    }
+
+    /** 模型第 i 个角与检测到的角之间，书页一侧的那一小条是不是和书页一样的纸。 */
+    fun paper(argb: IntArray, w: Int, h: Int, r: Reading): (Int, PaperPoint) -> Boolean {
+        fun at(p: PaperPoint): IntArray {
+            val v = ArrayList<Int>()
+            val cx = (p.x * w).toInt()
+            val cy = (p.y * h).toInt()
+            for (y in max(0, cy - 3)..min(h - 1, cy + 3)) for (x in max(0, cx - 3)..min(w - 1, cx + 3)) v += argb[y * w + x]
+            v.sortBy { FingerRemoval.luma(it) }
+            val top = v.drop(v.size / 2)
+            return intArrayOf(top.sumOf { FingerRemoval.luma(it) }, top.sumOf { FingerRemoval.cb(it) }, top.sumOf { FingerRemoval.cr(it) })
+                .also { for (k in it.indices) it[k] /= max(1, top.size) }
+        }
+        return { i, far ->
+            val m = r.outline[i]
+            val into = if (i < 2) 1 else -1
+            val side = if (i == 0 || i == 3) 1 else -1
+            // 只看靠近书角的一段：夹在书里的白卡片多在书侧中部
+            (1..6).count { k ->
+                val y = (m.y + into * 0.008 * k).coerceIn(0.0, 1.0)
+                val a = at(PaperPoint((m.x + side * 0.03).coerceIn(0.0, 1.0), y))
+                val b = at(PaperPoint((m.x + far.x) / 2, y))
+                b[0] > 0.85 * a[0] && abs(a[1] - b[1]) + abs(a[2] - b[2]) < 10
+            } >= 4
         }
     }
 

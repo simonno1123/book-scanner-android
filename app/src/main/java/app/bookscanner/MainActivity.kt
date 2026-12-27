@@ -46,6 +46,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import app.bookscanner.databinding.ActivityMainBinding
 import app.bookscanner.databinding.DialogSettingsBinding
 import app.bookscanner.ui.FrameEditView
+import app.bookscanner.backend.LivePages
 import app.bookscanner.backend.PaperFrame
 import app.bookscanner.processing.OriginalCorrection
 import app.bookscanner.processing.PageAction
@@ -226,8 +227,8 @@ class MainActivity : AppCompatActivity() {
             onTrigger = { runOnUiThread { capture() } }
         )
         frameExecutor = Executors.newSingleThreadExecutor()
-        pageFinder = PreviewPageFinder(frameExecutor) { corners, aspect ->
-            runOnUiThread { showLiveFrame(corners, aspect) }
+        pageFinder = PreviewPageFinder(frameExecutor) { found, aspect ->
+            runOnUiThread { showLiveFrame(found, aspect) }
         }
         applySettings()
 
@@ -1525,7 +1526,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnResetSplit.visibility = if (spread) View.VISIBLE else View.GONE
         binding.splitOverlay.visibility = if (spread) View.VISIBLE else View.GONE
         if (spread) binding.splitOverlay.configure(uprightAspect(), settings.extraRotation, settings.splitAt)
+        pageFinder.double = autoSpine()
     }
+
+    /** V-24：成品会按检测到的书脊分页；输出需要旋转时预览方向与成品不同，仍显示手动分割线。 */
+    private fun autoSpine() = settings.splitSpread && settings.autoCrop && settings.extraRotation == 0
 
     /** 正向原图的宽/高。取自拍照用例的实际分辨率，未就绪时按 4:3 竖拍估计。 */
     private fun uprightAspect(): Float {
@@ -1944,15 +1949,21 @@ class MainActivity : AppCompatActivity() {
     private fun applySettings() {
         detector.motionThreshold = settings.motionThreshold
         detector.stableMillis = settings.stableMillis
+        pageFinder.double = autoSpine()
         pageFinder.enabled = settings.liveFrame
     }
 
-    /** 预览上框出书页（V-01c）；分析画面与拍照画面比例不一致时不显示，免得框歪。 */
-    private fun showLiveFrame(corners: DoubleArray?, aspect: Float) {
+    /** 预览上描出书页和书脊（V-01c、V-24），找到书脊时不再显示手动分割线；分析画面与拍照画面比例不一致时不显示，免得框歪。 */
+    private fun showLiveFrame(found: LivePages.Found?, aspect: Float) {
         if (isFinishing || isDestroyed) return
         val photo = uprightAspect()
-        val ok = corners != null && settings.liveFrame && aspect > 0f && abs(aspect - photo) / photo < 0.02f
-        binding.pageFrameOverlay.show(if (ok) corners else null, photo)
+        val ok = found != null && settings.liveFrame && aspect > 0f && abs(aspect - photo) / photo < 0.02f
+        binding.pageFrameOverlay.show(if (ok) found else null, photo)
+        // 不可见时也不接收拖动：此时分割线位置由检测结果决定
+        if (settings.splitSpread) {
+            val spine = ok && found?.spine != null && autoSpine()
+            binding.splitOverlay.visibility = if (spine) View.INVISIBLE else View.VISIBLE
+        }
     }
 
     private fun showSettings() {
