@@ -84,7 +84,7 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?,
             null -> PageFinish.Side.SINGLE
             true -> PageFinish.Side.RIGHT_PAGE
             false -> PageFinish.Side.LEFT_PAGE
-        }, onFaint = { faint = true })
+        }, cut = half?.cut == true, onFaint = { faint = true })
             ?: return ScannedPage(page, fallback)
         ScannedPage(output, if (faint) withNote(quality, "部分字迹偏淡，请对照原图") else quality)
     } catch (_: OutOfMemoryError) {
@@ -98,6 +98,7 @@ internal fun scanPage(page: Bitmap, options: ProcessOptions, seamLeft: Boolean?,
  * Only write to a fresh image. Budget includes tone scratch even on warped pages.
  */
 internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget: Long, finish: PageFinish.Side? = null,
+                        cut: Boolean = false,
                         onFaint: () -> Unit = {}): Bitmap? {
     if (frame == null && mode == ScanMode.ORIGINAL) return page
     val scratch = if (mode == ScanMode.ORIGINAL) 0L else ScanTone.scratch(page.width, page.height)
@@ -105,7 +106,7 @@ internal fun renderScan(page: Bitmap, frame: PaperFrame?, mode: ScanMode, budget
     val target = if (frame != null) {
         val warped = PageImaging.correct(page, frame, available, enlarge = finish != null) ?: return null
         // V-20/21：沿文字行展平、裁齐页边、去掉按书的手指。只用于自动裁边；用户手动确认的边界原样执行
-        if (finish != null) PageFinisher.apply(warped, finish, mode != ScanMode.ORIGINAL, onFaint) else warped
+        if (finish != null) PageFinisher.apply(warped, finish, mode != ScanMode.ORIGINAL, cut, onFaint) else warped
     } else {
         if (available < 4L * page.width * page.height) return null
         Bitmap.createBitmap(page.width, page.height, Bitmap.Config.ARGB_8888)

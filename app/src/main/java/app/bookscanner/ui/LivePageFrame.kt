@@ -62,7 +62,8 @@ object PreviewSampler {
 /**
  * 让预览上的框稳定、不乱跳：连续 [confirm] 次检测到相近位置才显示；位置做平滑；
  * 连续 [miss] 次没检测到（或位置突变）就先隐藏。角点为正向画面上的归一化坐标
- * （左上、右上、右下、左下的 x, y，共 8 个数）。
+ * （左上、右上、右下、左下的 x, y，共 8 个数），后面可再跟边线和书脊的点（V-24），一起平滑。
+ * 只看四角判断是否突变；书脊偶尔一次没找到时先沿用上一次的。
  */
 class FrameTracker(
     private val confirm: Int = 2,
@@ -73,6 +74,7 @@ class FrameTracker(
     private var current: DoubleArray? = null
     private var hits = 0
     private var misses = 0
+    private var short = 0
 
     /** 送入一次检测结果（null 表示没把握），返回此刻应显示的框（null 表示不显示）。 */
     fun update(corners: DoubleArray?): DoubleArray? {
@@ -81,14 +83,22 @@ class FrameTracker(
             if (misses >= miss) reset()
             return shown()
         }
-        require(corners.size == 8)
+        require(corners.size >= 8)
         val cur = current
         if (cur == null || distance(cur, corners) > near) {
             // 第一次或位置突变：重新开始确认
             current = corners.copyOf()
             hits = 1
+            short = 0
         } else {
-            for (k in 0 until 8) cur[k] += (corners[k] - cur[k]) * smoothing
+            val same = min(cur.size, corners.size)
+            for (k in 0 until same) cur[k] += (corners[k] - cur[k]) * smoothing
+            short = if (corners.size < cur.size) short + 1 else 0
+            if (corners.size > cur.size) current = cur + corners.copyOfRange(same, corners.size)
+            else if (short >= miss) {
+                current = cur.copyOf(same)
+                short = 0
+            }
             hits++
         }
         misses = 0
